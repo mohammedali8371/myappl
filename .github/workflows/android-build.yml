@@ -28,7 +28,9 @@ jobs:
           GODOT_VERSION="4.3.stable"
           TEMPLATE_URL="https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz"
           TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/$GODOT_VERSION"
-          SETTINGS_DIR="$HOME/.config/godot"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          export XDG_DATA_HOME="$HOME/.local/share"
+          SETTINGS_DIR="$XDG_CONFIG_HOME/godot"
           ANDROID_HOME="${ANDROID_HOME:-/usr/lib/android-sdk}"
           JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
 
@@ -68,12 +70,20 @@ jobs:
           test -f "$HOME/.android/debug.keystore"
 
           # Load the generated EditorSettings before running the export command.
-          godot --headless --editor --path . --quit
+          echo "Godot config directory: $SETTINGS_DIR"
+          ls -la "$SETTINGS_DIR"
+          godot --headless --editor --path . --quit --verbose 2>&1 | tee /tmp/godot-editor.log
+          grep -q "EditorSettings: Load OK" /tmp/godot-editor.log
+          grep -E "Java sdk path:|Android sdk path:" /tmp/godot-editor.log || true
 
       - name: Export debug APK
+        shell: bash
         run: |
+          set -euo pipefail
+          export XDG_CONFIG_HOME="$HOME/.config"
+          export XDG_DATA_HOME="$HOME/.local/share"
           mkdir -p build
-          godot --headless --path . --export-debug "Android" build/smart-thief.apk
+          godot --headless --path . --export-debug "Android" build/smart-thief.apk --verbose 2>&1 | tee /tmp/godot-export.log
           test -s build/smart-thief.apk
 
       - name: Upload APK
