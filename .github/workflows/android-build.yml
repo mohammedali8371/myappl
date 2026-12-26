@@ -67,6 +67,9 @@ jobs:
           test -f "$TEMPLATE_DIR/android_debug.apk"
           test -f "$HOME/.android/debug.keystore"
 
+          # Load the generated EditorSettings before running the export command.
+          godot --headless --editor --path . --quit
+
       - name: Export debug APK
         run: |
           mkdir -p build
