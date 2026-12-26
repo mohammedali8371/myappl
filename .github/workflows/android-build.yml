@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           apt-get update
-          apt-get install -y --no-install-recommends curl unzip ca-certificates
+          apt-get install -y --no-install-recommends curl unzip ca-certificates file
           rm -rf /var/lib/apt/lists/*
 
           export XDG_CONFIG_HOME="$HOME/.config"
