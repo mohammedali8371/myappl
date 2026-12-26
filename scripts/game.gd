@@ -22,6 +22,7 @@ var hide_timer := 0.0
 
 func _ready() -> void:
     _new_level()
+    state = "menu"
 
 func _new_level() -> void:
     player = Vector2(360, 1080)
@@ -87,7 +88,7 @@ func _handle_tap(pos: Vector2) -> void:
     elif state == "playing":
         if p.y < 150 and p.x > 560:
             state = "paused"
-        elif p.y < 150 and p.x < 160:
+        elif p.y > 1140 and p.x < 180:
             hide_timer = 2.0
         else:
             target = Vector2(clampf(p.x, 70, 650), clampf(p.y, 190, 1130))
@@ -128,7 +129,7 @@ func _draw() -> void:
         draw_circle(g + Vector2(-8, -4), 5, Color.WHITE)
         draw_circle(g + Vector2(8, -4), 5, Color.WHITE)
         draw_line(g + Vector2(-30, 0), g + Vector2(30, 0), Color("#ff9a86"), 4)
-    draw_circle(player, 25, Color("#62c6e8"))
+    draw_circle(player, 25, Color("#62c6e8", 0.35 if hide_timer > 0.0 else 1.0))
     draw_circle(player + Vector2(-7, -4), 5, Color.WHITE)
     draw_circle(player + Vector2(7, -4), 5, Color.WHITE)
     draw_rect(Rect2(0, 0, W, 135), Color("#101b20"))
