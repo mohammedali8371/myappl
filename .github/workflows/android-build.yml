@@ -25,35 +25,41 @@ jobs:
           apt-get install -y --no-install-recommends curl unzip ca-certificates
           rm -rf /var/lib/apt/lists/*
 
-          GODOT_VERSION="4.3.stable"
-          TEMPLATE_URL="https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz"
-          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/$GODOT_VERSION"
           export XDG_CONFIG_HOME="$HOME/.config"
           export XDG_DATA_HOME="$HOME/.local/share"
-          SETTINGS_DIR="$XDG_CONFIG_HOME/godot"
           ANDROID_HOME="${ANDROID_HOME:-/usr/lib/android-sdk}"
           JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/cmdline-tools/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          fi
+          test -x "$SDKMANAGER"
+          test -x "$JAVA_HOME/bin/java"
 
-          echo "JAVA_HOME=$JAVA_HOME"
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          test -d "$ANDROID_HOME"
-          command -v keytool
+          echo "Installing Android SDK packages required by Godot 4.3..."
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
+            "platform-tools" \
+            "build-tools;34.0.0" \
+            "platforms;android-34" \
+            "cmdline-tools;latest" \
+            "cmake;3.10.2.4988404" \
+            "ndk;23.2.8568313"
 
+          GODOT_VERSION="4.3.stable"
+          TEMPLATE_URL="https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz"
+          TEMPLATE_DIR="$XDG_DATA_HOME/godot/export_templates/$GODOT_VERSION"
+          SETTINGS_DIR="$XDG_CONFIG_HOME/godot"
           mkdir -p "$TEMPLATE_DIR" "$SETTINGS_DIR" "$HOME/.android" build
           curl -fL --retry 3 "$TEMPLATE_URL" -o /tmp/godot-templates.tpz
           mkdir -p /tmp/godot-templates
           unzip -q /tmp/godot-templates.tpz -d /tmp/godot-templates
           cp -a /tmp/godot-templates/templates/. "$TEMPLATE_DIR/"
 
-          if [ ! -f "$HOME/.android/debug.keystore" ]; then
-            keytool -genkeypair -v \
-              -keystore "$HOME/.android/debug.keystore" \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -dname "CN=Android Debug,O=Android,C=US" \
-              -keyalg RSA -keysize 2048 -validity 10000
-          fi
+          keytool -genkeypair -noprompt -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -alias androiddebugkey -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -keyalg RSA -keysize 2048 -validity 10000
 
           cat > "$SETTINGS_DIR/editor_settings-4.3.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
@@ -61,30 +67,33 @@ jobs:
           [resource]
           export/android/android_sdk_path = "$ANDROID_HOME"
           export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$HOME/.android/debug.keystore"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
           EOF
 
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          test -d "$ANDROID_HOME/platforms/android-34"
           test -f "$TEMPLATE_DIR/android_debug.apk"
           test -f "$HOME/.android/debug.keystore"
+          echo "Android SDK validation:"
+          "$ANDROID_HOME/platform-tools/adb" version
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" version
+          echo "JAVA_HOME=$JAVA_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME"
 
-          # Load the generated EditorSettings before running the export command.
-          echo "Godot config directory: $SETTINGS_DIR"
-          ls -la "$SETTINGS_DIR"
-          godot --headless --editor --path . --quit --verbose 2>&1 | tee /tmp/godot-editor.log
-          grep -q "EditorSettings: Load OK" /tmp/godot-editor.log
-          grep -E "Java sdk path:|Android sdk path:" /tmp/godot-editor.log || true
-
-      - name: Export debug APK
+      - name: Export signed debug APK
         shell: bash
         run: |
           set -euo pipefail
           export XDG_CONFIG_HOME="$HOME/.config"
           export XDG_DATA_HOME="$HOME/.local/share"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
           mkdir -p build
           godot --headless --path . --export-debug "Android" build/smart-thief.apk --verbose 2>&1 | tee /tmp/godot-export.log
           test -s build/smart-thief.apk
+          file build/smart-thief.apk
+          sha256sum build/smart-thief.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
