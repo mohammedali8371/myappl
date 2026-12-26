@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   export:
     runs-on: ubuntu-latest
@@ -98,10 +101,23 @@ jobs:
           file build/smart-thief.apk
           sha256sum build/smart-thief.apk
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: smart-thief-android-debug
           path: build/smart-thief.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish public APK release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0
+          name: Smart Thief v0.1.0 – First Test Build
+          body: |
+            النسخة التجريبية الأولى من لعبة Smart Thief.
+            هذه نسخة Android تجريبية موقعة بمفتاح Debug وليست إصداراً نهائياً.
+          files: build/smart-thief.apk
+          make_latest: true
+          fail_on_unmatched_files: true
+          overwrite_files: true
