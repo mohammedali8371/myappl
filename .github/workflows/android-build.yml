@@ -21,6 +21,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends curl unzip ca-certificates
+          rm -rf /var/lib/apt/lists/*
 
           GODOT_VERSION="4.3.stable"
           TEMPLATE_URL="https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz"
