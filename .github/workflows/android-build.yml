@@ -8,7 +8,6 @@ on:
 permissions:
   contents: write
 
-# A newer push cancels an older stuck Android build.
 concurrency:
   group: android-apk-${{ github.ref }}
   cancel-in-progress: true
@@ -85,6 +84,7 @@ jobs:
           test -x "$ANDROID_HOME/build-tools/34.0.0/apksigner"
           test -d "$ANDROID_HOME/platforms/android-34"
           test -f "$TEMPLATE_DIR/android_debug.apk"
+          test -f "$TEMPLATE_DIR/android_source.zip"
           test -f "$HOME/.android/debug.keystore"
           echo "Android SDK validation:"
           "$ANDROID_HOME/platform-tools/adb" version
@@ -96,11 +96,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export XDG_CONFIG_HOME="$HOME/.config"
-          export XDG_DATA_HOME="$HOME/.local/share"
-          timeout --signal=TERM --kill-after=15s 3m \
-            godot --headless --path . --install-android-build-template
+          mkdir -p android/build
+          unzip -q "$HOME/.local/share/godot/export_templates/4.3.stable/android_source.zip" -d android/build
           test -f android/build/build.gradle
+          echo "Android Gradle build template installed from the official Godot 4.3 export templates."
 
       - name: Export signed debug APK
         shell: bash
