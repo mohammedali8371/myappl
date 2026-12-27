@@ -99,6 +99,10 @@ jobs:
           mkdir -p android/build
           unzip -q "$HOME/.local/share/godot/export_templates/4.3.stable/android_source.zip" -d android/build
           test -f android/build/build.gradle
+          # Godot checks this marker before invoking Gradle for a custom Android build.
+          godot --version > android/.build_version
+          test -s android/.build_version
+          echo "Installed Android template version: $(cat android/.build_version)"
           echo "Android Gradle build template installed from the official Godot 4.3 export templates."
 
       - name: Export signed debug APK
