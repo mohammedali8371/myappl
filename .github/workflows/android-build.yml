@@ -100,8 +100,9 @@ jobs:
           unzip -q "$HOME/.local/share/godot/export_templates/4.3.stable/android_source.zip" -d android/build
           test -f android/build/build.gradle
           # Godot checks this marker before invoking Gradle for a custom Android build.
-          godot --version > android/.build_version
-          test -s android/.build_version
+          # Must match Godot 4.3 export preset identifier exactly (not the full engine build string).
+          printf "%s\n" "4.3.stable" > android/.build_version
+          test "$(cat android/.build_version)" = "4.3.stable"
           echo "Installed Android template version: $(cat android/.build_version)"
           echo "Android Gradle build template installed from the official Godot 4.3 export templates."
 
