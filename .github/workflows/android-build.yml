@@ -8,9 +8,15 @@ on:
 permissions:
   contents: write
 
+# A newer push cancels an older stuck Android build.
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   export:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container:
       image: barichello/godot-ci:4.3
     steps:
@@ -86,6 +92,16 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME"
           echo "ANDROID_HOME=$ANDROID_HOME"
 
+      - name: Install Android build template
+        shell: bash
+        run: |
+          set -euo pipefail
+          export XDG_CONFIG_HOME="$HOME/.config"
+          export XDG_DATA_HOME="$HOME/.local/share"
+          timeout --signal=TERM --kill-after=15s 3m \
+            godot --headless --path . --install-android-build-template
+          test -f android/build/build.gradle
+
       - name: Export signed debug APK
         shell: bash
         run: |
@@ -96,9 +112,10 @@ jobs:
           export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
           export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
           mkdir -p build
-          godot --headless --path . --install-android-build-template
-          test -f android/build/build.gradle
-          godot --headless --path . --export-debug "Android" build/smart-thief.apk --verbose 2>&1 | tee /tmp/godot-export.log
+          echo "Starting Android export with a 20-minute limit..."
+          timeout --signal=TERM --kill-after=30s 20m \
+            godot --headless --path . --export-debug "Android" build/smart-thief.apk --verbose \
+            2>&1 | tee /tmp/godot-export.log
           test -s build/smart-thief.apk
           file build/smart-thief.apk
           sha256sum build/smart-thief.apk
