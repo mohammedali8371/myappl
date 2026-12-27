@@ -96,6 +96,8 @@ jobs:
           export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
           export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
           mkdir -p build
+          godot --headless --path . --install-android-build-template
+          test -f android/build/build.gradle
           godot --headless --path . --export-debug "Android" build/smart-thief.apk --verbose 2>&1 | tee /tmp/godot-export.log
           test -s build/smart-thief.apk
           file build/smart-thief.apk
