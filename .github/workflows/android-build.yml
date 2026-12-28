@@ -87,30 +87,33 @@ jobs:
           export GODOT_ANDROID_KEYSTORE_RELEASE_USER="$KEY_ALIAS"
           export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="$TEST_KEY_PASS"
           mkdir -p build
-          timeout --signal=TERM --kill-after=30s 25m godot --headless --path . --export-release "Android" build/smart-thief.apk --verbose 2>&1 | tee /tmp/godot-export.log
-          test -s build/smart-thief.apk
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs build/smart-thief.apk
-          file build/smart-thief.apk
-          du -h build/smart-thief.apk
-          sha256sum build/smart-thief.apk
+          timeout --signal=TERM --kill-after=30s 25m godot --headless --path . --export-release "Android ARM64" build/smart-thief-arm64.apk --verbose 2>&1 | tee /tmp/godot-export-arm64.log
+          timeout --signal=TERM --kill-after=30s 25m godot --headless --path . --export-release "Android ARMv7" build/smart-thief-armv7.apk --verbose 2>&1 | tee /tmp/godot-export-armv7.log
+          test -s build/smart-thief-arm64.apk
+          test -s build/smart-thief-armv7.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs build/smart-thief-arm64.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs build/smart-thief-armv7.apk
+          file build/smart-thief-arm64.apk build/smart-thief-armv7.apk
+          du -h build/smart-thief-arm64.apk build/smart-thief-armv7.apk
+          sha256sum build/smart-thief-arm64.apk build/smart-thief-armv7.apk
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
           name: smart-thief-android-release
-          path: build/smart-thief.apk
+          path: build/smart-thief-*.apk
           if-no-files-found: error
           retention-days: 30
       - name: Publish final public release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0-test
-          name: Smart Thief v1.0.0 - Test Signed
+          tag_name: v1.1.0-test
+          name: Smart Thief v1.1.0 - Test Signed (ARM64 + ARMv7)
           body: |
             نسخة اختبار Android موقّعة بمفتاح تجريبي مؤقت. لا تستخدم كتحديث للنسخ السابقة.
             الحد الأدنى: Android 7.0 (API 24).
-            المعماريات: ARMv7 وARM64.
+            تم فصل المعماريات لتقليل الحجم: smart-thief-arm64.apk لأجهزة ARM64 و smart-thief-armv7.apk لأجهزة ARMv7 (32-bit).
             هذه نسخة اختبار وليست إصداراً نهائياً للتوزيع.
-          files: build/smart-thief.apk
-          make_latest: true
+          files: build/smart-thief-arm64.apk\n            build/smart-thief-armv7.apk
+          make_latest: false
           fail_on_unmatched_files: true
           overwrite_files: true
