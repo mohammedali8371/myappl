@@ -28,14 +28,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.android"
-          keytool -genkeypair -noprompt -keystore "$HOME/.android/release.keystore" -storepass "SmartThief-Test-2026" -alias "smartthief" -keypass "SmartThief-Test-2026" -dname "CN=Smart Thief Test,O=Development,C=US" -keyalg RSA -keysize 2048 -validity 10000
-          keytool -list -keystore "$HOME/.android/release.keystore" -storepass "SmartThief-Test-2026" -alias "smartthief" >/dev/null
+          TEST_KEY_PASS="$(openssl rand -hex 24)"
+          echo "TEST_KEY_PASS=$TEST_KEY_PASS" >> "$GITHUB_ENV"
+          keytool -genkeypair -noprompt -keystore "$HOME/.android/release.keystore" -storepass "$TEST_KEY_PASS" -alias "smartthief" -keypass "$TEST_KEY_PASS" -dname "CN=Smart Thief Test,O=Development,C=US" -keyalg RSA -keysize 2048 -validity 10000
+          keytool -list -keystore "$HOME/.android/release.keystore" -storepass "$TEST_KEY_PASS" -alias "smartthief" >/dev/null
       - name: Prepare Android export environment
         shell: bash
         env:
-          STORE_PASS: SmartThief-Test-2026
           KEY_ALIAS: smartthief
-          KEY_PASS: SmartThief-Test-2026
         run: |
           set -euo pipefail
           apt-get update
@@ -45,6 +45,8 @@ jobs:
           export XDG_DATA_HOME="$HOME/.local/share"
           ANDROID_HOME="${ANDROID_HOME:-/usr/lib/android-sdk}"
           JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/cmdline-tools/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"; fi
           test -x "$SDKMANAGER"
@@ -64,7 +66,7 @@ jobs:
           export/android/java_sdk_path = "$JAVA_HOME"
           export/android/release_keystore = "$HOME/.android/release.keystore"
           export/android/release_keystore_user = "$KEY_ALIAS"
-          export/android/release_keystore_pass = "$STORE_PASS"
+          export/android/release_keystore_pass = "$TEST_KEY_PASS"
           EOF
           test -x "$ANDROID_HOME/build-tools/34.0.0/apksigner"
           test -f "$TEMPLATE_DIR/android_release.apk"
@@ -77,14 +79,13 @@ jobs:
         shell: bash
         env:
           KEY_ALIAS: smartthief
-          KEY_PASS: SmartThief-Test-2026
         run: |
           set -euo pipefail
           export XDG_CONFIG_HOME="$HOME/.config"
           export XDG_DATA_HOME="$HOME/.local/share"
           export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$HOME/.android/release.keystore"
           export GODOT_ANDROID_KEYSTORE_RELEASE_USER="$KEY_ALIAS"
-          export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="$STORE_PASS"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="$TEST_KEY_PASS"
           mkdir -p build
           timeout --signal=TERM --kill-after=30s 25m godot --headless --path . --export-release "Android" build/smart-thief.apk --verbose 2>&1 | tee /tmp/godot-export.log
           test -s build/smart-thief.apk
