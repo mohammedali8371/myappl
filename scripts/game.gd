@@ -1,1139 +1,1262 @@
-extends Node2D
+extends Node3D
+## Smart Thief v3.0.0 — realistic 3D house-burglary stealth, fully procedural.
+## No image/model assets: every mesh, texture and character is generated in
+## code, which keeps the project (and the APK) very small.
+## Third-person camera (drag right side), virtual joystick (left side),
+## enter the house, search furniture, steal loot, avoid guards/cameras,
+## escape to the car. Arabic / English, 20 levels, stars, local save.
 
-# Smart Thief v2.0.0 — landscape house-burglary stealth game.
-# Art: Kenney CC0 packs (Top-down Shooter, Roguelike Modern City, Racing).
-# See ASSETS-LICENSES.md. Logic and UI are drawn in code over real sprites.
-const W := 1280.0
-const H := 720.0
-const PLAYER_SPEED := 285.0
 const SAVE_PATH := "user://smart_thief_save.cfg"
-const HIDE_DURATION := 2.5
-const HIDE_COOLDOWN := 6.0
-const VISION_HALF_ANGLE := 0.62
-const TOUCH_CATCH_DIST := 30.0
-const SEARCH_TIME := 1.6
+const PLAYER_SPEED := 5.2
+const SNEAK_SPEED := 3.0
+const HOUSE := Rect2(-9, -20, 18, 14) # x, z, w, d of target house interior
+const CAR_POS := Vector3(19, 0, 10.5)
 
-const BTN_PRIMARY := Rect2(440, 418, 400, 86)
-const BTN_SECONDARY := Rect2(440, 518, 400, 74)
-const BTN_LANGUAGE := Rect2(490, 606, 300, 50)
-const BTN_OVERLAY := Rect2(440, 520, 400, 86)
-const PAUSE_CENTER := Vector2(1226, 36)
-const PAUSE_RADIUS := 27.0
-const INTERACT_CENTER := Vector2(1172, 592)
-const INTERACT_RADIUS := 58.0
-const HIDE_CENTER := Vector2(1028, 622)
-const HIDE_RADIUS := 48.0
-
-const STREET_SIZE := Vector2(1680, 940)
-const HOUSE_SIZE := Vector2(1560, 920)
-const HOUSE_DOOR := Vector2(840, 548)      # street side
-const HOUSE_ENTRY := Vector2(780, 812)     # inside, by the front door
-const VAN_POS := Vector2(210, 790)
-
-var tex := {}
-var player := Vector2(300, 790)
-var facing := Vector2.RIGHT
-var walk_phase := 0.0
-var walking := false
-var zone := "street"
-var guards: Array = []
-var furniture: Array = []
-var loot: Array = []
-var walls_street: Array = []
-var walls_house: Array = []
-var doors: Array = []
-var particles: Array = []
+var state := "menu" # menu / playing / paused / won / caught
+var language := "ar"
 var level := 1
 var best_level := 1
 var best_stars: Dictionary = {}
-var state := "menu"
-var language := "ar"
 var elapsed := 0.0
-var pulse := 0.0
+var loot := 0
+var loot_target := 800
 var detection := 0.0
-var max_detection := 0.0
+var peak_detection := 0.0
 var hide_timer := 0.0
 var hide_cooldown := 0.0
-var in_wardrobe := false
-var loot_value := 0
-var loot_count := 0
-var quota := 300
 var toast := ""
 var toast_time := 0.0
-var stars_earned := 0
-var search_target = null
+var stars := 0
+var searching := -1
 var search_progress := 0.0
-var joy_active := false
-var joy_base := Vector2.ZERO
+
+var player_pos := Vector3(-16, 0, 4)
+var player_yaw := 0.0
+var walk_phase := 0.0
+var moving := false
+var cam_yaw := 0.6
+var cam_pitch := 0.62
+
+var colliders: Array[Rect2] = []      # solid AABBs in XZ
+var wall_colliders: Array[Rect2] = [] # subset that blocks sight
+var guards: Array = []                # dictionaries
+var cameras: Array = []
+var loots: Array = []                 # {pos, value, node, taken, label}
+var search_spots: Array = []          # {pos, value, node, done}
+var doors: Array = []                 # {node, pos, open}
+var roof_nodes: Array = []
+var player_node: Node3D
+var player_parts := {}
+var camera: Camera3D
+var hud: Control
+var world: Node3D
+var mats := {}
+var rng := RandomNumberGenerator.new()
+
+# touch state
+var joy_id := -1
+var joy_origin := Vector2.ZERO
 var joy_vec := Vector2.ZERO
-var cam_offset := Vector2.ZERO
-var fade := 0.0
-var pending_zone := ""
-var camera_angle := 0.0
-var house_name_ar := ""
-var house_name_en := ""
+var cam_id := -1
+var cam_last := Vector2.ZERO
+var shot_mode := ""
+var shot_frames := 0
 
 func _ready() -> void:
-    _load_textures()
-    _load_progress()
-    _setup_level()
-    state = "menu"
-    set_process(true)
-    set_process_input(true)
+	rng.seed = 12345
+	_load_progress()
+	_make_materials()
+	_build_environment()
+	world = Node3D.new()
+	add_child(world)
+	_build_world()
+	_build_player()
+	camera = Camera3D.new()
+	camera.fov = 62.0
+	camera.far = 220.0
+	add_child(camera)
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	hud = Control.new()
+	hud.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.set_script(preload("res://scripts/hud.gd"))
+	layer.add_child(hud)
+	hud.set("game", self)
+	_setup_level(1)
+	state = "menu"
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--shot="):
+			shot_mode = a.trim_prefix("--shot=")
+	if shot_mode != "":
+		_apply_shot()
 
-func _load_textures() -> void:
-    var names := ["player", "player_hold", "guard", "guard_hold", "resident", "resident2"]
-    for n in names:
-        tex[n] = load("res://assets/chars/%s.png" % n)
-    for c in ["red", "blue", "green", "yellow"]:
-        tex["car_" + c] = load("res://assets/cars/car_%s.png" % c)
-    tex["city"] = load("res://assets/city.png")
-    var dir := DirAccess.open("res://assets/tiles")
-    if dir:
-        for f in dir.get_files():
-            if f.ends_with(".png"):
-                tex[f.trim_suffix(".png")] = load("res://assets/tiles/" + f)
+func _apply_shot() -> void:
+	state = "playing"
+	match shot_mode:
+		"menu":
+			state = "menu"
+			player_pos = Vector3(-4, 0, 6)
+			cam_yaw = 0.35
+			cam_pitch = 0.5
+		"street":
+			player_pos = Vector3(-3, 0, 3.5)
+			player_yaw = PI
+			cam_yaw = 0.15
+			cam_pitch = 0.55
+		"house":
+			player_pos = Vector3(-4.5, 0, -8.5)
+			player_yaw = -0.7
+			cam_yaw = 2.6
+			cam_pitch = 0.85
+		"bedroom":
+			player_pos = Vector3(-5.5, 0, -16.5)
+			player_yaw = 0.8
+			cam_yaw = -2.4
+			cam_pitch = 0.9
+	_sync_player_node()
+	_update_camera(0.0)
 
-func _tile(n: int) -> Texture2D:
-    return tex.get("tile_%02d" % n, null)
-
+# ---------------------------------------------------------------- save
 func _load_progress() -> void:
-    var cfg := ConfigFile.new()
-    if cfg.load(SAVE_PATH) == OK:
-        best_level = clampi(int(cfg.get_value("progress", "best_level", 1)), 1, 20)
-        language = str(cfg.get_value("settings", "language", "ar"))
-        for lv in range(1, 21):
-            var s := int(cfg.get_value("stars", "level_%d" % lv, 0))
-            if s > 0:
-                best_stars[lv] = clampi(s, 1, 3)
+	var cfg := ConfigFile.new()
+	if cfg.load(SAVE_PATH) == OK:
+		best_level = clampi(int(cfg.get_value("progress", "best_level", 1)), 1, 20)
+		language = str(cfg.get_value("settings", "language", "ar"))
+		for i in range(1, 21):
+			var s := int(cfg.get_value("stars", "level_%d" % i, 0))
+			if s > 0:
+				best_stars[i] = s
 
 func _save_progress() -> void:
-    var cfg := ConfigFile.new()
-    cfg.set_value("progress", "best_level", best_level)
-    cfg.set_value("settings", "language", language)
-    for lv in best_stars.keys():
-        cfg.set_value("stars", "level_%d" % int(lv), int(best_stars[lv]))
-    cfg.save(SAVE_PATH)
+	var cfg := ConfigFile.new()
+	cfg.set_value("progress", "best_level", best_level)
+	cfg.set_value("settings", "language", language)
+	for i in range(1, 21):
+		cfg.set_value("stars", "level_%d" % i, int(best_stars.get(i, 0)))
+	cfg.save(SAVE_PATH)
 
 func _tr(ar: String, en: String) -> String:
-    return ar if language == "ar" else en
+	return ar if language == "ar" else en
 
-# ---------------------------------------------------------------- setup
-func _setup_level() -> void:
-    zone = "street"
-    player = Vector2(320, 790)
-    facing = Vector2.RIGHT
-    elapsed = 0.0
-    detection = 0.0
-    max_detection = 0.0
-    hide_timer = 0.0
-    hide_cooldown = 0.0
-    in_wardrobe = false
-    loot_value = 0
-    loot_count = 0
-    quota = 250 + level * 60
-    search_target = null
-    search_progress = 0.0
-    fade = 0.0
-    pending_zone = ""
-    particles.clear()
-    toast = ""
-    toast_time = 0.0
-    var houses := [
-        ["بيت الحديقة", "Garden House"], ["فيلا النخيل", "Palm Villa"],
-        ["بيت التاجر", "Merchant House"], ["قصر الضاحية", "Suburb Mansion"]]
-    var h: Array = houses[(level - 1) % houses.size()]
-    house_name_ar = h[0]
-    house_name_en = h[1]
-    _build_street()
-    _build_house()
-    _build_loot_and_guards()
-    state = "playing"
+# ------------------------------------------------------- procedural art
+func _noise_tex(base: Color, vary: float, size: int = 128, freq: float = 0.08, seed_v: int = 7) -> ImageTexture:
+	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
+	var noise := FastNoiseLite.new()
+	noise.seed = seed_v
+	noise.frequency = freq
+	for y in range(size):
+		for x in range(size):
+			var n := noise.get_noise_2d(float(x), float(y)) * 0.5 + 0.5
+			var c := base.lerp(base.lightened(0.55), n * vary)
+			img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
 
-func _build_street() -> void:
-    walls_street = [
-        Rect2(470, 120, 740, 420),          # the house block
-        Rect2(60, 120, 300, 300),           # neighbour house
-        Rect2(1320, 120, 300, 300),         # neighbour house
-        Rect2(120, 740, 190, 95),           # escape van body
-        Rect2(1180, 700, 150, 80),          # parked car
-    ]
+func _plank_tex(base: Color, rows: int = 6, size: int = 128) -> ImageTexture:
+	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
+	var noise := FastNoiseLite.new()
+	noise.seed = 31
+	noise.frequency = 0.05
+	var rh := size / rows
+	for y in range(size):
+		for x in range(size):
+			var row := y / rh
+			var grain := 0.5 + 0.5 * sin(float(x) * 0.35 + noise.get_noise_2d(float(x), float(y)) * 6.0)
+			var c := base.lerp(base.lightened(0.35), grain * 0.45)
+			if y % rh == 0 or (x + row * 37) % 64 == 0:
+				c = base.darkened(0.45)
+			img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
 
-func _furn(r: Rect2, tiles: Array, search_value: int, label_ar: String, label_en: String, solid := true) -> void:
-    furniture.append({"r": r, "tiles": tiles, "search": search_value,
-        "searched": false, "label_ar": label_ar, "label_en": label_en, "solid": solid})
+func _tile_tex(base: Color, cells: int = 4, size: int = 128) -> ImageTexture:
+	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
+	var cs := size / cells
+	for y in range(size):
+		for x in range(size):
+			var c := base
+			if (x / cs + y / cs) % 2 == 0:
+				c = base.lightened(0.16)
+			if x % cs < 2 or y % cs < 2:
+				c = base.darkened(0.5)
+			img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
 
-func _build_house() -> void:
-    furniture.clear()
-    doors.clear()
-    # Outer walls (thickness 22) with a front-door gap at the bottom centre.
-    walls_house = [
-        Rect2(60, 60, 1440, 22),                       # top
-        Rect2(60, 60, 22, 800),                        # left
-        Rect2(1478, 60, 22, 800),                      # right
-        Rect2(60, 838, 660, 22),                       # bottom left of door
-        Rect2(840, 838, 660, 22),                      # bottom right of door
-        # Kitchen (top-left) partition with door gap
-        Rect2(560, 60, 20, 250), Rect2(560, 390, 20, 90),
-        Rect2(60, 470, 330, 20), Rect2(470, 470, 110, 20),
-        # Bedroom (top-right) partition with door gap
-        Rect2(980, 60, 20, 240), Rect2(980, 380, 20, 100),
-        Rect2(980, 470, 220, 20), Rect2(1280, 470, 220, 20),
-        # Bathroom (bottom-right) partition with door gap
-        Rect2(1180, 560, 20, 130), Rect2(1180, 770, 20, 90),
-        Rect2(1180, 550, 320, 20),
-    ]
-    doors = [
-        {"pos": Vector2(570, 350), "vertical": true, "open": 0.0},
-        {"pos": Vector2(430, 480), "vertical": false, "open": 0.0},
-        {"pos": Vector2(990, 340), "vertical": true, "open": 0.0},
-        {"pos": Vector2(1240, 480), "vertical": false, "open": 0.0},
-        {"pos": Vector2(1190, 730), "vertical": true, "open": 0.0},
-    ]
-    var sofa := [420, 421, 422] if level % 2 == 1 else [474, 475, 476]
-    # Living room (bottom-left / centre)
-    _furn(Rect2(150, 640, 192, 64), sofa, 0, "كنبة", "Sofa")
-    _furn(Rect2(374, 640, 64, 64), [423], 0, "كرسي", "Armchair")
-    _furn(Rect2(190, 730, 128, 56), [480, 481], 60, "طاولة قهوة", "Coffee table")
-    _furn(Rect2(150, 540, 192, 44), [501, 502, 503], 0, "وحدة تلفاز", "TV unit")
-    _furn(Rect2(215, 505, 64, 36), [532], 0, "تلفاز", "TV", false)
-    _furn(Rect2(470, 545, 120, 90), [451, 452], 90, "طاولة طعام", "Dining table")
-    _furn(Rect2(650, 560, 90, 120), [535, 536], 140, "خزانة عرض", "Display cabinet")
-    # Kitchen (top-left)
-    _furn(Rect2(100, 100, 256, 64), [294, 295, 296, 297], 0, "مطبخ", "Kitchen counter")
-    _furn(Rect2(100, 180, 64, 90), [406, 407], 70, "ثلاجة", "Fridge")
-    _furn(Rect2(300, 260, 128, 80), [453, 454], 80, "طاولة مطبخ", "Kitchen table")
-    _furn(Rect2(450, 110, 80, 110), [535, 537], 110, "خزانة مؤن", "Pantry")
-    # Bedroom (top-right)
-    _furn(Rect2(1060, 110, 192, 110), [346, 347, 348], 0, "سرير", "Bed")
-    _furn(Rect2(1300, 100, 150, 80), [480, 482], 200, "خزانة ملابس", "Wardrobe")
-    _furn(Rect2(1310, 300, 130, 70), [451, 452], 160, "مكتب", "Desk")
-    _furn(Rect2(1040, 320, 90, 90), [528, 529], 90, "أدراج", "Drawers")
-    # Bathroom (bottom-right)
-    _furn(Rect2(1330, 590, 140, 70), [406, 408], 0, "حوض استحمام", "Bathtub")
-    _furn(Rect2(1230, 600, 64, 64), [214], 50, "خزانة حمام", "Bath cabinet")
-    # Hallway
-    _furn(Rect2(700, 250, 160, 60), [480, 481], 120, "طاولة مدخل", "Hall table")
-    _furn(Rect2(880, 600, 110, 110), [535, 536], 0, "خزانة اختباء", "Hide wardrobe")
+func _mat(name: String, color: Color, rough: float = 0.9, metal: float = 0.0,
+		tex: Texture2D = null, uv_scale: float = 1.0, emission: Color = Color(0, 0, 0), e_energy: float = 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = rough
+	m.metallic = metal
+	if tex:
+		m.albedo_texture = tex
+		m.uv1_scale = Vector3(uv_scale, uv_scale, uv_scale)
+	if e_energy > 0.0:
+		m.emission_enabled = true
+		m.emission = emission
+		m.emission_energy_multiplier = e_energy
+	mats[name] = m
+	return m
 
-func _loot_item(pos: Vector2, kind: String, value: int, z: String) -> void:
-    loot.append({"pos": pos, "kind": kind, "value": value, "zone": z, "taken": false})
+func _make_materials() -> void:
+	var asphalt := _noise_tex(Color("#2b2f36"), 0.5, 128, 0.22, 3)
+	var grass := _noise_tex(Color("#1f4527"), 0.55, 128, 0.16, 5)
+	var concrete := _noise_tex(Color("#7e858c"), 0.3, 128, 0.1, 17)
+	var wall_ext := _noise_tex(Color("#c9b18c"), 0.28, 128, 0.06, 9)
+	var wall_in := _noise_tex(Color("#e6ddcb"), 0.18, 128, 0.05, 11)
+	var wood_floor := _plank_tex(Color("#8a5a33"), 6)
+	var wood_dark := _plank_tex(Color("#5d3d22"), 4)
+	var roof_tex := _plank_tex(Color("#6e3a30"), 10)
+	var carpet := _noise_tex(Color("#7a2e3a"), 0.4, 128, 0.2, 13)
+	var marble := _tile_tex(Color("#cfd4d6"), 4)
+	_mat("asphalt", Color.WHITE, 0.96, 0, asphalt, 14)
+	_mat("grass", Color.WHITE, 1.0, 0, grass, 16)
+	_mat("concrete", Color.WHITE, 0.95, 0, concrete, 8)
+	_mat("wall_ext", Color.WHITE, 0.92, 0, wall_ext, 2)
+	_mat("wall_ext2", Color("#b8c4c9"), 0.92, 0, wall_ext, 2)
+	_mat("wall_in", Color.WHITE, 0.94, 0, wall_in, 2)
+	_mat("wall_accent", Color("#7d9b8a"), 0.94, 0, wall_in, 2)
+	_mat("wood_floor", Color.WHITE, 0.62, 0, wood_floor, 5)
+	_mat("wood_dark", Color.WHITE, 0.7, 0, wood_dark, 1.5)
+	_mat("wood_light", Color("#c79a63"), 0.72)
+	_mat("roof", Color.WHITE, 0.9, 0, roof_tex, 4)
+	_mat("carpet", Color.WHITE, 1.0, 0, carpet, 3)
+	_mat("marble", Color.WHITE, 0.35, 0, marble, 4)
+	_mat("white", Color("#f2f2ee"), 0.6)
+	_mat("black", Color("#17181c"), 0.7)
+	_mat("metal", Color("#9aa3ab"), 0.32, 0.85)
+	_mat("chrome", Color("#d7dde2"), 0.15, 0.95)
+	_mat("gold", Color("#f2c14e"), 0.25, 0.9, null, 1, Color("#8a5a00"), 0.35)
+	_mat("money", Color("#3f9e57"), 0.8, 0, null, 1, Color("#1d5c2e"), 0.5)
+	_mat("gem", Color("#59d6e6"), 0.1, 0.2, null, 1, Color("#1a7d8c"), 1.2)
+	_mat("screen", Color("#101820"), 0.3, 0, null, 1, Color("#7fc4e8"), 1.6)
+	_mat("window_lit", Color("#ffd98a"), 0.4, 0, null, 1, Color("#ffb84d"), 2.2)
+	_mat("window_dark", Color("#1b2733"), 0.15, 0.4)
+	_mat("lamp_glow", Color("#ffe6b0"), 0.5, 0, null, 1, Color("#ffc266"), 3.0)
+	_mat("sofa", Color("#4a6b8a"), 0.98)
+	_mat("sofa2", Color("#8a4a52"), 0.98)
+	_mat("bedding", Color("#e8e2d4"), 0.98)
+	_mat("blanket", Color("#3d6e8c"), 0.98)
+	_mat("leaf", Color("#24512c"), 1.0)
+	_mat("leaf2", Color("#2e6339"), 1.0)
+	_mat("trunk", Color("#5a4030"), 1.0)
+	_mat("skin", Color("#d9a37e"), 0.75)
+	_mat("skin2", Color("#a9704c"), 0.75)
+	_mat("thief_suit", Color("#1f2a33"), 0.9)
+	_mat("thief_accent", Color("#c9a45b"), 0.8)
+	_mat("guard_suit", Color("#5c2e35"), 0.9)
+	_mat("guard_accent", Color("#e8c95a"), 0.8)
+	_mat("car_red", Color("#9e2b25"), 0.28, 0.6)
+	_mat("car_blue", Color("#24507e"), 0.28, 0.6)
+	_mat("car_escape", Color("#15171c"), 0.22, 0.7)
+	_mat("tire", Color("#111214"), 0.95)
+	_mat("cone", Color(1, 0.25, 0.2, 0.10), 1.0)
+	mats["cone"].transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mats["cone"].shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mats["cone"].cull_mode = BaseMaterial3D.CULL_DISABLED
+	_mat("cone_cam", Color(1, 0.6, 0.15, 0.08), 1.0)
+	mats["cone_cam"].transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mats["cone_cam"].shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mats["cone_cam"].cull_mode = BaseMaterial3D.CULL_DISABLED
 
-func _build_loot_and_guards() -> void:
-    loot.clear()
-    guards.clear()
-    # Visible loot inside the house
-    _loot_item(Vector2(255, 610), "cash", 120, "house")
-    _loot_item(Vector2(530, 600), "jewel", 180, "house")
-    _loot_item(Vector2(1375, 345), "laptop", 220, "house")
-    _loot_item(Vector2(1150, 200), "cash", 100, "house")
-    _loot_item(Vector2(360, 300), "jewel", 150, "house")
-    _loot_item(Vector2(780, 300), "cash", 130, "house")
-    if level >= 2:
-        _loot_item(Vector2(1400, 760), "jewel", 200, "house")
-        _loot_item(Vector2(180, 790), "laptop", 180, "house")
-    # Guards / residents
-    guards.append({"pos": Vector2(780, 420), "zone": "house", "tex": "resident",
-        "wp": [Vector2(780, 420), Vector2(780, 700), Vector2(420, 700), Vector2(420, 560)],
-        "i": 0, "dir": Vector2.DOWN, "seeing": false, "phase": 0.0, "speed": 95.0 + level * 4.0})
-    if level >= 2:
-        guards.append({"pos": Vector2(1240, 250), "zone": "house", "tex": "guard",
-            "wp": [Vector2(1240, 250), Vector2(1080, 400), Vector2(1240, 400)],
-            "i": 0, "dir": Vector2.LEFT, "seeing": false, "phase": 2.0, "speed": 105.0 + level * 4.0})
-    if level >= 3:
-        guards.append({"pos": Vector2(300, 420), "zone": "house", "tex": "resident2",
-            "wp": [Vector2(300, 420), Vector2(300, 220), Vector2(460, 220)],
-            "i": 0, "dir": Vector2.UP, "seeing": false, "phase": 4.0, "speed": 100.0 + level * 4.0})
-    # Street patrol
-    guards.append({"pos": Vector2(1250, 640), "zone": "street", "tex": "guard",
-        "wp": [Vector2(1250, 640), Vector2(450, 640)],
-        "i": 0, "dir": Vector2.LEFT, "seeing": false, "phase": 1.0, "speed": 110.0 + level * 5.0})
+func _build_environment() -> void:
+	var we := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color("#0a1226")
+	sky_mat.sky_horizon_color = Color("#24344d")
+	sky_mat.ground_bottom_color = Color("#0a0d12")
+	sky_mat.ground_horizon_color = Color("#1a2432")
+	sky.sky_material = sky_mat
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.38
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.glow_enabled = true
+	env.glow_intensity = 0.55
+	env.glow_strength = 0.9
+	env.fog_enabled = true
+	env.fog_light_color = Color("#141e2c")
+	env.fog_density = 0.008
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 1.12
+	env.adjustment_contrast = 1.05
+	we.environment = env
+	add_child(we)
+	var moon := DirectionalLight3D.new()
+	moon.light_color = Color("#b9cdf5")
+	moon.light_energy = 0.55
+	moon.shadow_enabled = true
+	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	moon.directional_shadow_max_distance = 90.0
+	moon.rotation_degrees = Vector3(-52, -38, 0)
+	add_child(moon)
+	# moon disc + stars (cheap emissive spheres)
+	var moon_mesh := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 3.0
+	sm.height = 6.0
+	moon_mesh.mesh = sm
+	moon_mesh.material_override = _mat("moon", Color("#eef2ff"), 1, 0, null, 1, Color("#dfe8ff"), 2.5)
+	moon_mesh.position = Vector3(-70, 62, -110)
+	moon_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(moon_mesh)
 
-func _walls() -> Array:
-    return walls_house if zone == "house" else walls_street
+# ------------------------------------------------------------- builders
+func _box(parent: Node, pos: Vector3, size: Vector3, mat_name: String, solid := false,
+		sight_block := false, rot_y := 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	bm.material = mats[mat_name]
+	mi.mesh = bm
+	mi.position = pos
+	mi.rotation.y = rot_y
+	parent.add_child(mi)
+	if solid:
+		var r := Rect2(pos.x - size.x * 0.5, pos.z - size.z * 0.5, size.x, size.z)
+		colliders.append(r)
+		if sight_block:
+			wall_colliders.append(r)
+	return mi
 
-func _world_size() -> Vector2:
-    return HOUSE_SIZE if zone == "house" else STREET_SIZE
+func _cyl(parent: Node, pos: Vector3, radius: float, height: float, mat_name: String,
+		solid := false, rot := Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = radius
+	cm.bottom_radius = radius
+	cm.height = height
+	cm.radial_segments = 14
+	cm.material = mats[mat_name]
+	mi.mesh = cm
+	mi.position = pos
+	mi.rotation = rot
+	parent.add_child(mi)
+	if solid:
+		colliders.append(Rect2(pos.x - radius, pos.z - radius, radius * 2, radius * 2))
+	return mi
 
-func _par_time() -> float:
-    return 110.0 + float(level) * 15.0
+func _sphere(parent: Node, pos: Vector3, radius: float, mat_name: String, squash := 1.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = radius
+	sm.height = radius * 2
+	sm.radial_segments = 14
+	sm.rings = 8
+	sm.material = mats[mat_name]
+	mi.mesh = sm
+	mi.position = pos
+	mi.scale.y = squash
+	parent.add_child(mi)
+	return mi
 
-# ---------------------------------------------------------------- logic
+func _omni(pos: Vector3, color: Color, energy: float, range_v: float) -> void:
+	var l := OmniLight3D.new()
+	l.position = pos
+	l.light_color = color
+	l.light_energy = energy
+	l.omni_range = range_v
+	l.shadow_enabled = false
+	world.add_child(l)
+
+func _wall(x1: float, z1: float, x2: float, z2: float, height: float, mat_name: String, thick := 0.32) -> void:
+	var cx := (x1 + x2) * 0.5
+	var cz := (z1 + z2) * 0.5
+	var sx := absf(x2 - x1)
+	var sz := absf(z2 - z1)
+	if sx < thick:
+		sx = thick
+	if sz < thick:
+		sz = thick
+	_box(world, Vector3(cx, height * 0.5, cz), Vector3(sx, height, sz), mat_name, true, true)
+
+func _build_world() -> void:
+	# ground layers
+	_box(world, Vector3(0, -0.06, -4), Vector3(96, 0.12, 56), "grass")
+	_box(world, Vector3(0, -0.03, 10.5), Vector3(96, 0.1, 9), "asphalt")      # street
+	_box(world, Vector3(0, -0.01, 4.6), Vector3(96, 0.08, 3), "concrete")     # sidewalk
+	_box(world, Vector3(0, -0.01, 16.4), Vector3(96, 0.08, 3), "concrete")
+	for x in range(-44, 46, 4): # lane dashes
+		_box(world, Vector3(x, 0.03, 10.5), Vector3(1.8, 0.02, 0.22), "white")
+	# path to target house door
+	_box(world, Vector3(0, 0.02, -1.2), Vector3(2.4, 0.05, 9), "concrete")
+	_build_house_exterior(-27, "wall_ext2", "car_blue")
+	_build_house_exterior(27, "wall_ext", "car_red")
+	_build_target_house()
+	_build_street_props()
+	_build_car(CAR_POS, 0.0, "car_escape", true)
+	_build_car(Vector3(-24, 0, 8.2), 0.0, "car_red", false)
+	_build_car(Vector3(33, 0, 12.8), PI, "car_blue", false)
+	# escape marker light
+	_omni(CAR_POS + Vector3(0, 2.2, 0), Color("#ffd98a"), 0.9, 7.0)
+
+func _build_house_exterior(cx: float, wall_mat: String, _car: String) -> void:
+	var w := 17.0
+	var d := 13.0
+	var cz := -12.5
+	var h := 4.2
+	_box(world, Vector3(cx, h * 0.5, cz), Vector3(w, h, d), wall_mat, true, true)
+	# roof prism
+	var roof := MeshInstance3D.new()
+	var prism := PrismMesh.new()
+	prism.size = Vector3(w + 1.2, 2.6, d + 1.2)
+	prism.material = mats["roof"]
+	roof.mesh = prism
+	roof.position = Vector3(cx, h + 1.3, cz)
+	world.add_child(roof)
+	# door + windows (lit)
+	_box(world, Vector3(cx, 1.25, cz + d * 0.5 + 0.06), Vector3(1.3, 2.5, 0.12), "wood_dark")
+	for dx in [-5.5, -2.8, 2.8, 5.5]:
+		_box(world, Vector3(cx + dx, 2.2, cz + d * 0.5 + 0.06), Vector3(1.5, 1.5, 0.1), "window_lit")
+		_box(world, Vector3(cx + dx, 2.2, cz + d * 0.5 + 0.02), Vector3(1.7, 1.7, 0.06), "white")
+	_omni(Vector3(cx, 2.6, cz + d * 0.5 + 1.6), Color("#ffca7a"), 0.7, 8.0)
+	_tree(Vector3(cx - 10.5, 0, -3))
+	_tree(Vector3(cx + 10.5, 0, -3))
+
+func _tree(pos: Vector3) -> void:
+	_cyl(world, pos + Vector3(0, 1.1, 0), 0.22, 2.2, "trunk", true)
+	_sphere(world, pos + Vector3(0, 3.4, 0), 1.7, "leaf", 1.15)
+	_sphere(world, pos + Vector3(0.9, 2.7, 0.4), 1.15, "leaf2", 1.1)
+	_sphere(world, pos + Vector3(-0.9, 2.8, -0.3), 1.05, "leaf", 1.1)
+
+func _build_street_props() -> void:
+	for x in [-36.0, -14.0, 14.0, 36.0]:
+		_cyl(world, Vector3(x, 2.4, 5.6), 0.09, 4.8, "metal", true)
+		_box(world, Vector3(x, 4.85, 6.3), Vector3(0.16, 0.14, 1.5), "metal")
+		_sphere(world, Vector3(x, 4.75, 6.95), 0.24, "lamp_glow")
+		_omni(Vector3(x, 4.6, 6.95), Color("#ffc98a"), 1.15, 13.0)
+	for pos in [Vector3(-13, 0, -2), Vector3(13, 0, -2), Vector3(-38, 0, 2), Vector3(40, 0, 2), Vector3(-18, 0, 17.5), Vector3(24, 0, 17.5)]:
+		_tree(pos)
+	# hedges around target yard
+	for x in range(-11, 12, 2):
+		if abs(x) > 2:
+			_sphere(world, Vector3(x, 0.55, -2.2), 0.85, "leaf2", 0.75)
+	# fence posts far side
+	for x in range(-44, 46, 4):
+		_box(world, Vector3(x, 0.7, 18.6), Vector3(0.14, 1.4, 0.14), "wood_dark")
+
+func _build_car(pos: Vector3, rot_y: float, mat_name: String, escape: bool) -> void:
+	var car := Node3D.new()
+	car.position = pos
+	car.rotation.y = rot_y
+	world.add_child(car)
+	_box(car, Vector3(0, 0.62, 0), Vector3(4.6, 0.75, 1.95), mat_name)
+	_box(car, Vector3(-0.2, 1.28, 0), Vector3(2.4, 0.68, 1.75), "window_dark")
+	_box(car, Vector3(-0.2, 1.66, 0), Vector3(2.5, 0.1, 1.85), mat_name)
+	for dx in [-1.55, 1.55]:
+		for dz in [-0.95, 0.95]:
+			_cyl(car, Vector3(dx, 0.42, dz), 0.42, 0.3, "tire", false, Vector3(PI / 2, 0, 0))
+			_cyl(car, Vector3(dx, 0.42, dz * 1.02), 0.2, 0.32, "chrome", false, Vector3(PI / 2, 0, 0))
+	_box(car, Vector3(2.32, 0.72, -0.6), Vector3(0.08, 0.28, 0.55), "lamp_glow")
+	_box(car, Vector3(2.32, 0.72, 0.6), Vector3(0.08, 0.28, 0.55), "lamp_glow")
+	_box(car, Vector3(-2.32, 0.72, -0.6), Vector3(0.08, 0.24, 0.5), "car_red")
+	_box(car, Vector3(-2.32, 0.72, 0.6), Vector3(0.08, 0.24, 0.5), "car_red")
+	if escape:
+		var spot := SpotLight3D.new()
+		spot.position = Vector3(2.4, 0.8, 0)
+		spot.rotation_degrees = Vector3(0, -90, -6)
+		spot.light_color = Color("#ffe2ae")
+		spot.light_energy = 2.2
+		spot.spot_range = 16.0
+		spot.spot_angle = 26.0
+		car.add_child(spot)
+	colliders.append(Rect2(pos.x - 2.4, pos.z - 1.1, 4.8, 2.2))
+
+func _build_target_house() -> void:
+	var h := 3.4
+	# floors per room
+	_box(world, Vector3(-4.5, 0.03, -9), Vector3(9, 0.07, 6), "wood_floor")   # living
+	_box(world, Vector3(4.5, 0.03, -9), Vector3(9, 0.07, 6), "marble")       # kitchen
+	_box(world, Vector3(0, 0.03, -13), Vector3(18, 0.07, 2), "wood_floor")   # hall
+	_box(world, Vector3(-5.5, 0.03, -17), Vector3(7, 0.07, 6), "carpet")     # bedroom
+	_box(world, Vector3(0.25, 0.03, -17), Vector3(4.5, 0.07, 6), "marble")   # bath
+	_box(world, Vector3(5.75, 0.03, -17), Vector3(6.5, 0.07, 6), "wood_floor")# study
+	# outer walls (front has door gap x -1..1)
+	_wall(-9, -6, -1, -6, h, "wall_ext")
+	_wall(1, -6, 9, -6, h, "wall_ext")
+	_wall(-9, -20, 9, -20, h, "wall_ext")
+	_wall(-9, -20, -9, -6, h, "wall_ext")
+	_wall(9, -20, 9, -6, h, "wall_ext")
+	# interior partitions with door gaps
+	_wall(0, -12, 0, -9.6, h, "wall_in")          # living|kitchen
+	_wall(0, -8.0, 0, -7.4, h, "wall_in")
+	_wall(-9, -12, -4.6, -12, h, "wall_accent")   # living|hall gap -4.6..-3
+	_wall(-3.0, -12, 9, -12, h, "wall_in")
+	_wall(-9, -14, -6.2, -14, h, "wall_in")       # bedroom|hall gap -6.2..-4.6
+	_wall(-4.6, -14, -0.6, -14, h, "wall_in")     # bath gap -0.6..1
+	_wall(1.0, -14, 4.6, -14, h, "wall_in")       # study gap 4.6..6.2
+	_wall(6.2, -14, 9, -14, h, "wall_in")
+	_wall(-2, -20, -2, -14, h, "wall_in")
+	_wall(2.5, -20, 2.5, -14, h, "wall_in")
+	# front door (opens near player)
+	_add_door(Vector3(-1, 0, -6), 0.0)
+	_add_door(Vector3(0, 0, -9.6), PI / 2)
+	_add_door(Vector3(-4.6, 0, -12), 0.0)
+	_add_door(Vector3(-6.2, 0, -14), 0.0)
+	_add_door(Vector3(-0.6, 0, -14), 0.0)
+	_add_door(Vector3(4.6, 0, -14), 0.0)
+	# windows on front + sides (emissive, framed)
+	for dx in [-6.0, -3.4, 3.4, 6.0]:
+		_box(world, Vector3(dx, 2.0, -5.8), Vector3(1.7, 1.7, 0.1), "white")
+		_box(world, Vector3(dx, 2.0, -5.74), Vector3(1.5, 1.5, 0.08), "window_lit")
+		_box(world, Vector3(dx, 2.0, -5.7), Vector3(0.08, 1.5, 0.06), "white")
+		_box(world, Vector3(dx, 2.0, -5.7), Vector3(1.5, 0.08, 0.06), "white")
+	for dz in [-16.5, -9.5]:
+		_box(world, Vector3(-9.2, 2.0, dz), Vector3(0.1, 1.5, 1.6), "window_lit")
+		_box(world, Vector3(9.2, 2.0, dz), Vector3(0.1, 1.5, 1.6), "window_lit")
+	# porch
+	_box(world, Vector3(0, 0.12, -4.6), Vector3(4.4, 0.24, 2.6), "concrete")
+	_box(world, Vector3(0, 3.15, -4.6), Vector3(4.8, 0.18, 3.0), "roof")
+	for dx in [-2.1, 2.1]:
+		_cyl(world, Vector3(dx, 1.6, -3.6), 0.11, 3.0, "white", true)
+	_sphere(world, Vector3(1.7, 2.7, -5.6), 0.17, "lamp_glow")
+	_omni(Vector3(1.7, 2.7, -5.2), Color("#ffca7a"), 1.0, 7.0)
+	# roof (hidden while player inside so camera can see)
+	var roof := MeshInstance3D.new()
+	var prism := PrismMesh.new()
+	prism.size = Vector3(19.6, 3.0, 15.6)
+	prism.material = mats["roof"]
+	roof.mesh = prism
+	roof.position = Vector3(0, h + 1.5, -13)
+	world.add_child(roof)
+	roof_nodes.append(roof)
+	var chimney := _box(world, Vector3(6, h + 2.2, -16), Vector3(0.9, 2.4, 0.9), "car_red")
+	roof_nodes.append(chimney)
+	_build_furniture()
+	# interior warm lights
+	_omni(Vector3(-4.5, 2.9, -9), Color("#ffd9a0"), 1.25, 10.0)
+	_omni(Vector3(4.5, 2.9, -9), Color("#fff0d0"), 1.15, 10.0)
+	_omni(Vector3(-5.5, 2.9, -17), Color("#ffc9a0"), 1.0, 9.0)
+	_omni(Vector3(5.75, 2.9, -17), Color("#ffe2b0"), 1.0, 9.0)
+	_omni(Vector3(0, 2.9, -13), Color("#ffd9a0"), 0.8, 8.0)
+	# ceiling lamp fixtures
+	for p in [Vector3(-4.5, 3.25, -9), Vector3(4.5, 3.25, -9), Vector3(-5.5, 3.25, -17), Vector3(5.75, 3.25, -17)]:
+		_cyl(world, p + Vector3(0, 0.12, 0), 0.05, 0.25, "metal")
+		_sphere(world, p, 0.3, "lamp_glow", 0.65)
+
+func _add_door(hinge: Vector3, base_rot: float) -> void:
+	var pivot := Node3D.new()
+	pivot.position = hinge
+	pivot.rotation.y = base_rot
+	world.add_child(pivot)
+	_box(pivot, Vector3(0.8, 1.3, 0), Vector3(1.6, 2.6, 0.1), "wood_dark")
+	_box(pivot, Vector3(0.8, 1.75, 0.07), Vector3(1.1, 1.1, 0.05), "window_dark")
+	_sphere(pivot, Vector3(1.42, 1.25, 0.12), 0.07, "gold")
+	doors.append({"node": pivot, "pos": hinge + Vector3(0.8, 0, 0).rotated(Vector3.UP, base_rot), "base": base_rot, "open": 0.0})
+
+func _build_furniture() -> void:
+	# LIVING ROOM
+	_sofa(Vector3(-6.8, 0, -8.2), PI / 2, "sofa")
+	_box(world, Vector3(-5.2, 0.28, -8.2), Vector3(1.7, 0.12, 0.95), "wood_dark", true) # coffee table
+	_box(world, Vector3(-5.2, 0.42, -8.2), Vector3(0.5, 0.16, 0.35), "car_red")
+	_box(world, Vector3(-2.2, 0.75, -8.2), Vector3(0.5, 1.5, 2.6), "wood_dark", true)    # TV stand
+	_box(world, Vector3(-2.42, 1.55, -8.2), Vector3(0.1, 1.25, 2.3), "screen")
+	_box(world, Vector3(-4.5, 0.04, -8.2), Vector3(3.6, 0.05, 3.2), "carpet")
+	_bookshelf(Vector3(-8.55, 0, -10.8), PI / 2)
+	_armchair(Vector3(-6.8, 0, -10.9), PI / 2 + 0.5, "sofa2")
+	_floor_lamp(Vector3(-8.2, 0, -6.9))
+	_plant(Vector3(-1.2, 0, -11.3))
+	# KITCHEN
+	_box(world, Vector3(8.45, 0.55, -9), Vector3(1.0, 1.1, 5.6), "white", true)        # counters
+	_box(world, Vector3(8.45, 1.14, -9), Vector3(1.1, 0.08, 5.7), "marble")
+	_box(world, Vector3(4.5, 0.55, -11.45), Vector3(5.5, 1.1, 1.0), "white", true)
+	_box(world, Vector3(4.5, 1.14, -11.45), Vector3(5.6, 0.08, 1.1), "marble")
+	_box(world, Vector3(8.3, 1.05, -6.9), Vector3(1.15, 2.1, 1.1), "chrome", true)     # fridge
+	_box(world, Vector3(7.7, 1.5, -6.9), Vector3(0.06, 0.7, 0.08), "metal")
+	_cyl(world, Vector3(8.45, 1.2, -10.6), 0.34, 0.05, "black")                        # stove
+	_cyl(world, Vector3(8.45, 1.2, -9.7), 0.26, 0.05, "black")
+	_box(world, Vector3(3.6, 0.45, -8.4), Vector3(2.6, 0.12, 1.5), "wood_light", true) # dining table
+	for dx in [-1.0, 1.0]:
+		for dz in [-1.05, 1.05]:
+			_chair(Vector3(3.6 + dx, 0, -8.4 + dz), 0.0 if dz > 0 else PI)
+	_sphere(world, Vector3(3.6, 0.68, -8.4), 0.3, "car_red", 0.55)                     # fruit bowl
+	# BEDROOM
+	_bed(Vector3(-7.2, 0, -18.2))
+	_box(world, Vector3(-5.2, 0.35, -19.3), Vector3(0.8, 0.7, 0.8), "wood_dark", true) # nightstand
+	_sphere(world, Vector3(-5.2, 0.95, -19.3), 0.18, "lamp_glow")
+	_wardrobe(Vector3(-3.0, 0, -19.35), 0.0)
+	_box(world, Vector3(-5.5, 0.04, -16.2), Vector3(3.4, 0.05, 2.4), "carpet")
+	_desk(Vector3(-8.3, 0, -15.2), PI / 2)
+	# BATH
+	_box(world, Vector3(0.25, 0.35, -19.1), Vector3(3.4, 0.7, 1.5), "white", true)      # tub
+	_box(world, Vector3(0.25, 0.62, -19.1), Vector3(3.1, 0.14, 1.2), "gem")
+	_cyl(world, Vector3(1.9, 0.45, -15.2), 0.42, 0.9, "white", true)                    # sink pedestal
+	_box(world, Vector3(2.28, 1.7, -15.2), Vector3(0.08, 1.2, 0.95), "chrome")          # mirror
+	_cyl(world, Vector3(-1.35, 0.35, -15.0), 0.36, 0.7, "white", true)                 # toilet
+	_box(world, Vector3(-1.35, 0.85, -14.55), Vector3(0.75, 0.75, 0.28), "white", true)
+	# STUDY
+	_desk(Vector3(7.9, 0, -18.6), -PI / 2)
+	_bookshelf(Vector3(3.1, 0, -17.5), PI / 2)
+	_sofa(Vector3(5.6, 0, -15.4), PI, "sofa2")
+	_box(world, Vector3(5.6, 0.28, -16.6), Vector3(1.6, 0.12, 0.9), "wood_dark", true)
+	_box(world, Vector3(8.35, 0.65, -15.2), Vector3(1.0, 1.3, 1.0), "metal", true)      # safe
+	_cyl(world, Vector3(7.82, 0.75, -15.2), 0.2, 0.1, "gold", false, Vector3(0, 0, PI / 2))
+	_plant(Vector3(3.2, 0, -19.3))
+	# HALL
+	_box(world, Vector3(-8.4, 0.5, -13), Vector3(1.0, 1.0, 1.6), "wood_dark", true)     # hall cabinet
+	_plant(Vector3(8.3, 0, -13))
+	_box(world, Vector3(0, 0.04, -13), Vector3(10, 0.05, 1.4), "carpet")
+
+func _sofa(pos: Vector3, rot_y: float, mat_name: String) -> void:
+	var n := Node3D.new()
+	n.position = pos
+	n.rotation.y = rot_y
+	world.add_child(n)
+	_box(n, Vector3(0, 0.42, 0), Vector3(2.7, 0.55, 1.05), mat_name)
+	_box(n, Vector3(0, 0.85, -0.42), Vector3(2.7, 0.85, 0.28), mat_name)
+	_box(n, Vector3(-1.32, 0.68, 0), Vector3(0.3, 0.75, 1.05), mat_name)
+	_box(n, Vector3(1.32, 0.68, 0), Vector3(0.3, 0.75, 1.05), mat_name)
+	_box(n, Vector3(-0.65, 0.74, 0.08), Vector3(1.15, 0.16, 0.8), mat_name)
+	_box(n, Vector3(0.65, 0.74, 0.08), Vector3(1.15, 0.16, 0.8), mat_name)
+	_box(n, Vector3(-0.95, 0.92, -0.2), Vector3(0.5, 0.5, 0.18), "thief_accent")
+	colliders.append(Rect2(pos.x - 1.45, pos.z - 0.65, 2.9, 1.3) if absf(sin(rot_y)) < 0.5 else Rect2(pos.x - 0.65, pos.z - 1.45, 1.3, 2.9))
+
+func _armchair(pos: Vector3, rot_y: float, mat_name: String) -> void:
+	var n := Node3D.new()
+	n.position = pos
+	n.rotation.y = rot_y
+	world.add_child(n)
+	_box(n, Vector3(0, 0.42, 0), Vector3(1.05, 0.55, 1.0), mat_name)
+	_box(n, Vector3(0, 0.85, -0.4), Vector3(1.05, 0.85, 0.26), mat_name)
+	_box(n, Vector3(-0.52, 0.66, 0), Vector3(0.24, 0.7, 1.0), mat_name)
+	_box(n, Vector3(0.52, 0.66, 0), Vector3(0.24, 0.7, 1.0), mat_name)
+	colliders.append(Rect2(pos.x - 0.6, pos.z - 0.6, 1.2, 1.2))
+
+func _chair(pos: Vector3, rot_y: float) -> void:
+	var n := Node3D.new()
+	n.position = pos
+	n.rotation.y = rot_y
+	world.add_child(n)
+	_box(n, Vector3(0, 0.48, 0), Vector3(0.52, 0.09, 0.52), "wood_light")
+	_box(n, Vector3(0, 0.92, -0.24), Vector3(0.52, 0.85, 0.08), "wood_light")
+	for dx in [-0.21, 0.21]:
+		for dz in [-0.21, 0.21]:
+			_cyl(n, Vector3(dx, 0.24, dz), 0.035, 0.48, "wood_dark")
+	colliders.append(Rect2(pos.x - 0.3, pos.z - 0.3, 0.6, 0.6))
+
+func _bed(pos: Vector3) -> void:
+	_box(world, pos + Vector3(0, 0.32, 0), Vector3(2.1, 0.5, 3.1), "wood_dark", true)
+	_box(world, pos + Vector3(0, 0.62, 0.1), Vector3(1.95, 0.28, 2.95), "bedding")
+	_box(world, pos + Vector3(0, 0.72, 0.62), Vector3(1.98, 0.18, 1.9), "blanket")
+	_box(world, pos + Vector3(-0.48, 0.82, -1.15), Vector3(0.78, 0.2, 0.55), "white")
+	_box(world, pos + Vector3(0.48, 0.82, -1.15), Vector3(0.78, 0.2, 0.55), "white")
+	_box(world, pos + Vector3(0, 0.85, -1.62), Vector3(2.1, 1.5, 0.16), "wood_dark")
+
+func _wardrobe(pos: Vector3, rot_y: float) -> void:
+	var n := Node3D.new()
+	n.position = pos
+	n.rotation.y = rot_y
+	world.add_child(n)
+	_box(n, Vector3(0, 1.25, 0), Vector3(1.9, 2.5, 0.75), "wood_dark")
+	_box(n, Vector3(-0.47, 1.25, 0.4), Vector3(0.86, 2.3, 0.06), "wood_light")
+	_box(n, Vector3(0.47, 1.25, 0.4), Vector3(0.86, 2.3, 0.06), "wood_light")
+	_sphere(n, Vector3(-0.09, 1.25, 0.48), 0.055, "gold")
+	_sphere(n, Vector3(0.09, 1.25, 0.48), 0.055, "gold")
+	colliders.append(Rect2(pos.x - 1.0, pos.z - 0.45, 2.0, 0.9))
+
+func _bookshelf(pos: Vector3, rot_y: float) -> void:
+	var n := Node3D.new()
+	n.position = pos
+	n.rotation.y = rot_y
+	world.add_child(n)
+	_box(n, Vector3(0, 1.15, 0), Vector3(1.7, 2.3, 0.45), "wood_dark")
+	var book_mats := ["car_red", "car_blue", "sofa", "thief_accent", "money", "sofa2"]
+	for shelf in range(4):
+		var y := 0.45 + shelf * 0.52
+		_box(n, Vector3(0, y - 0.2, 0.24), Vector3(1.55, 0.06, 0.4), "wood_light")
+		var x := -0.68
+		while x < 0.62:
+			var bw := rng.randf_range(0.07, 0.13)
+			_box(n, Vector3(x + bw * 0.5, y, 0.24), Vector3(bw, 0.36, 0.3), book_mats[rng.randi() % book_mats.size()])
+			x += bw + 0.015
+	colliders.append(Rect2(pos.x - 0.5, pos.z - 0.95, 1.0, 1.9) if absf(sin(rot_y)) > 0.5 else Rect2(pos.x - 0.95, pos.z - 0.5, 1.9, 1.0))
+
+func _desk(pos: Vector3, rot_y: float) -> void:
+	var n := Node3D.new()
+	n.position = pos
+	n.rotation.y = rot_y
+	world.add_child(n)
+	_box(n, Vector3(0, 0.78, 0), Vector3(1.9, 0.1, 0.95), "wood_dark")
+	_box(n, Vector3(-0.8, 0.38, 0), Vector3(0.28, 0.76, 0.85), "wood_dark")
+	_box(n, Vector3(0.8, 0.38, 0), Vector3(0.28, 0.76, 0.85), "wood_dark")
+	_box(n, Vector3(0, 1.22, -0.28), Vector3(0.95, 0.62, 0.06), "screen")
+	_box(n, Vector3(0, 0.86, 0.18), Vector3(0.8, 0.04, 0.32), "black")
+	colliders.append(Rect2(pos.x - 0.55, pos.z - 1.05, 1.1, 2.1) if absf(sin(rot_y)) > 0.5 else Rect2(pos.x - 1.05, pos.z - 0.55, 2.1, 1.1))
+
+func _floor_lamp(pos: Vector3) -> void:
+	_cyl(world, pos + Vector3(0, 0.85, 0), 0.045, 1.7, "metal", true)
+	_cyl(world, pos + Vector3(0, 1.85, 0), 0.3, 0.42, "lamp_glow")
+	_omni(pos + Vector3(0, 1.85, 0), Color("#ffd9a0"), 0.75, 6.5)
+
+func _plant(pos: Vector3) -> void:
+	_cyl(world, pos + Vector3(0, 0.3, 0), 0.34, 0.6, "car_red", true)
+	_sphere(world, pos + Vector3(0, 1.15, 0), 0.55, "leaf2", 1.25)
+	_sphere(world, pos + Vector3(0.3, 0.9, 0.2), 0.38, "leaf", 1.2)
+
+# ------------------------------------------------------------ characters
+func _build_character(suit: String, accent: String, skin: String, masked: bool) -> Dictionary:
+	var root := Node3D.new()
+	var parts := {"root": root}
+	# legs with hip pivots
+	for side in [-1.0, 1.0]:
+		var hip := Node3D.new()
+		hip.position = Vector3(0.14 * side, 0.92, 0)
+		root.add_child(hip)
+		_box(hip, Vector3(0, -0.34, 0), Vector3(0.19, 0.68, 0.22), suit)
+		_box(hip, Vector3(0, -0.72, 0.07), Vector3(0.2, 0.13, 0.34), "black") # shoe
+		parts["leg_l" if side < 0 else "leg_r"] = hip
+	# torso jacket + belt + zipper
+	_box(root, Vector3(0, 1.28, 0), Vector3(0.56, 0.78, 0.34), suit)
+	_box(root, Vector3(0, 0.95, 0), Vector3(0.58, 0.13, 0.36), accent)
+	_box(root, Vector3(0, 1.32, 0.18), Vector3(0.07, 0.7, 0.03), accent)
+	_box(root, Vector3(0, 1.18, -0.24), Vector3(0.44, 0.55, 0.16), "black") # backpack
+	# arms with shoulder pivots
+	for side in [-1.0, 1.0]:
+		var sh := Node3D.new()
+		sh.position = Vector3(0.36 * side, 1.58, 0)
+		root.add_child(sh)
+		_box(sh, Vector3(0, -0.3, 0), Vector3(0.16, 0.62, 0.18), suit)
+		_sphere(sh, Vector3(0, -0.66, 0), 0.09, skin)
+		parts["arm_l" if side < 0 else "arm_r"] = sh
+	# head, hair/cap, eyes
+	_sphere(root, Vector3(0, 1.92, 0), 0.24, skin, 1.12)
+	if masked:
+		_box(root, Vector3(0, 1.94, 0.17), Vector3(0.4, 0.16, 0.14), "black") # mask band
+		_cyl(root, Vector3(0, 2.14, 0), 0.25, 0.14, suit)
+		_box(root, Vector3(0, 2.1, 0.3), Vector3(0.34, 0.05, 0.24), suit)      # cap brim
+	else:
+		_cyl(root, Vector3(0, 2.13, 0), 0.26, 0.16, accent)                  # guard cap
+		_box(root, Vector3(0, 2.08, 0.3), Vector3(0.36, 0.05, 0.26), accent)
+	_sphere(root, Vector3(-0.09, 1.95, 0.21), 0.035, "black")
+	_sphere(root, Vector3(0.09, 1.95, 0.21), 0.035, "black")
+	return parts
+
+func _animate_character(parts: Dictionary, phase: float, speed_factor: float) -> void:
+	var swing := sin(phase) * 0.62 * speed_factor
+	parts["leg_l"].rotation.x = swing
+	parts["leg_r"].rotation.x = -swing
+	parts["arm_l"].rotation.x = -swing * 0.8
+	parts["arm_r"].rotation.x = swing * 0.8
+	parts["root"].position.y = absf(cos(phase)) * 0.05 * speed_factor
+
+func _build_player() -> void:
+	player_parts = _build_character("thief_suit", "thief_accent", "skin", true)
+	player_node = player_parts["root"]
+	world.add_child(player_node)
+	_sync_player_node()
+
+func _sync_player_node() -> void:
+	if player_node:
+		player_node.position = player_pos
+		player_node.rotation.y = player_yaw
+
+func _cone_mesh(range_v: float, half_angle: float, mat_name: String) -> MeshInstance3D:
+	var verts := PackedVector3Array()
+	var steps := 18
+	for i in range(steps):
+		var a1 := -half_angle + 2.0 * half_angle * float(i) / steps
+		var a2 := -half_angle + 2.0 * half_angle * float(i + 1) / steps
+		verts.append(Vector3.ZERO)
+		verts.append(Vector3(sin(a1) * range_v, 0, cos(a1) * range_v))
+		verts.append(Vector3(sin(a2) * range_v, 0, cos(a2) * range_v))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mats[mat_name]
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
+# ------------------------------------------------------------ level setup
+func _setup_level(lv: int) -> void:
+	level = clampi(lv, 1, 20)
+	elapsed = 0.0
+	loot = 0
+	detection = 0.0
+	peak_detection = 0.0
+	hide_timer = 0.0
+	hide_cooldown = 0.0
+	searching = -1
+	stars = 0
+	player_pos = Vector3(-16, 0, 4)
+	player_yaw = -PI / 2
+	cam_yaw = 0.9
+	loot_target = 600 + level * 150
+	_clear_dynamic()
+	_spawn_loot()
+	_spawn_guards()
+	_spawn_cameras()
+	_sync_player_node()
+	state = "playing"
+	_toast(_tr("ادخل البيت واجمع غنيمة بقيمة $%d" % loot_target, "Enter the house, steal $%d" % loot_target), 3.0)
+
+func _clear_dynamic() -> void:
+	for g in guards:
+		g["node"].queue_free()
+		g["cone"].queue_free()
+	for c in cameras:
+		c["node"].queue_free()
+		c["cone"].queue_free()
+	for l in loots:
+		if is_instance_valid(l["node"]):
+			l["node"].queue_free()
+	for s in search_spots:
+		if is_instance_valid(s["node"]):
+			s["node"].queue_free()
+	guards.clear()
+	cameras.clear()
+	loots.clear()
+	search_spots.clear()
+
+func _spawn_loot() -> void:
+	var spots := [
+		[Vector3(-5.2, 0.62, -8.2), 150, "money"], [Vector3(-2.2, 1.0, -7.2), 300, "gem"],
+		[Vector3(3.6, 0.62, -8.4), 200, "money"], [Vector3(8.3, 1.35, -8.6), 250, "money"],
+		[Vector3(-5.2, 0.85, -19.3), 350, "gem"], [Vector3(-8.3, 0.95, -15.2), 400, "screen"],
+		[Vector3(7.9, 0.95, -18.6), 450, "screen"], [Vector3(5.6, 0.5, -16.6), 200, "money"],
+		[Vector3(0.25, 0.85, -18.4), 300, "gem"], [Vector3(-8.4, 1.15, -13), 250, "money"],
+	]
+	var count := mini(6 + level / 3, spots.size())
+	for i in range(count):
+		var s: Array = spots[(i * 3 + level) % spots.size()]
+		if loots.any(func(l): return l["pos"].distance_to(s[0]) < 0.5):
+			continue
+		var node := Node3D.new()
+		node.position = s[0]
+		world.add_child(node)
+		match s[2]:
+			"money":
+				_box(node, Vector3.ZERO, Vector3(0.55, 0.16, 0.34), "money")
+				_box(node, Vector3(0, 0.1, 0), Vector3(0.12, 0.05, 0.36), "gold")
+			"gem":
+				_sphere(node, Vector3(0, 0.12, 0), 0.2, "gem", 1.4)
+				_cyl(node, Vector3(0, -0.08, 0), 0.16, 0.1, "gold")
+			"screen":
+				_box(node, Vector3.ZERO, Vector3(0.62, 0.05, 0.44), "black")
+				_box(node, Vector3(0, 0.2, -0.2), Vector3(0.62, 0.42, 0.04), "screen")
+		_omni(s[0] + Vector3(0, 0.5, 0), Color("#ffe9a8"), 0.35, 2.6)
+		loots.append({"pos": s[0], "value": int(s[1]), "node": node, "taken": false})
+	# searchable furniture
+	var searches := [
+		[Vector3(-3.0, 0, -18.6), 400], [Vector3(8.35, 0, -14.4), 700],
+		[Vector3(-8.55, 0, -10.8), 300], [Vector3(4.5, 0, -10.6), 300],
+		[Vector3(3.1, 0, -17.5), 350], [Vector3(-8.4, 0, -12.2), 250],
+	]
+	for s in searches:
+		var node := Node3D.new()
+		node.position = s[0] + Vector3(0, 1.9, 0)
+		world.add_child(node)
+		_sphere(node, Vector3.ZERO, 0.16, "gold")
+		_box(node, Vector3(0, -0.32, 0), Vector3(0.09, 0.22, 0.09), "gold")
+		search_spots.append({"pos": s[0], "value": int(s[1]), "node": node, "done": false})
+
+func _spawn_guards() -> void:
+	var routes := [
+		[Vector3(-14, 0, 1.5), Vector3(14, 0, 1.5)],                       # street
+		[Vector3(-6.5, 0, -10.8), Vector3(-1.8, 0, -7.2), Vector3(6.8, 0, -7.4), Vector3(6.8, 0, -10.8)], # living/kitchen
+		[Vector3(-7.5, 0, -13), Vector3(7.5, 0, -13)],                    # hall
+		[Vector3(-7.8, 0, -15.6), Vector3(-3.2, 0, -18.8)],               # bedroom
+		[Vector3(4.2, 0, -18.8), Vector3(7.6, 0, -15.6)],                 # study
+		[Vector3(16, 0, 4.6), Vector3(-16, 0, 4.6)],                      # sidewalk
+	]
+	var count := mini(2 + (level - 1) / 3, routes.size())
+	for i in range(count):
+		var parts := _build_character("guard_suit", "guard_accent", "skin2" if i % 2 else "skin", false)
+		var node: Node3D = parts["root"]
+		world.add_child(node)
+		var cone := _cone_mesh(9.5, 0.62, "cone")
+		cone.position.y = 0.06
+		world.add_child(cone)
+		# flashlight
+		var spot := SpotLight3D.new()
+		spot.position = Vector3(0.35, 1.45, 0.3)
+		spot.rotation_degrees = Vector3(-8, 0, 0)
+		spot.light_color = Color("#ffe8bb")
+		spot.light_energy = 1.6
+		spot.spot_range = 11.0
+		spot.spot_angle = 24.0
+		node.add_child(spot)
+		_box(node, Vector3(0.35, 1.45, 0.32), Vector3(0.1, 0.1, 0.26), "black")
+		var route: Array = routes[i]
+		guards.append({
+			"node": node, "parts": parts, "cone": cone, "route": route, "wp": 1,
+			"pos": route[0], "yaw": 0.0, "phase": randf() * 6.0, "wait": 0.0,
+			"speed": 1.55 + level * 0.07,
+		})
+
+func _spawn_cameras() -> void:
+	var spots := [Vector3(2.6, 3.1, -5.6), Vector3(-8.6, 3.1, -12.4), Vector3(8.6, 3.1, -14.4)]
+	var count := mini(1 + (level - 1) / 6, spots.size())
+	for i in range(count):
+		var node := Node3D.new()
+		node.position = spots[i]
+		world.add_child(node)
+		_box(node, Vector3.ZERO, Vector3(0.34, 0.26, 0.55), "white")
+		_cyl(node, Vector3(0, 0, 0.32), 0.11, 0.14, "black", false, Vector3(PI / 2, 0, 0))
+		_sphere(node, Vector3(0.13, 0.16, 0.1), 0.05, "car_red")
+		var cone := _cone_mesh(8.5, 0.5, "cone_cam")
+		cone.position = spots[i] + Vector3(0, -3.0, 0)
+		world.add_child(cone)
+		cameras.append({"node": node, "cone": cone, "pos": spots[i], "base_yaw": PI, "t": randf() * 6.0})
+
+# ------------------------------------------------------------ collision
+func _collides(p: Vector3, radius := 0.42) -> bool:
+	var body := Rect2(p.x - radius, p.z - radius, radius * 2, radius * 2)
+	for r in colliders:
+		if body.intersects(r):
+			return true
+	return p.x < -44 or p.x > 44 or p.z < -26 or p.z > 18
+
+func _move_actor(pos: Vector3, delta_vec: Vector3) -> Vector3:
+	var next := pos + Vector3(delta_vec.x, 0, 0)
+	if not _collides(next):
+		pos.x = next.x
+	next = pos + Vector3(0, 0, delta_vec.z)
+	if not _collides(next):
+		pos.z = next.z
+	return pos
+
+func _los_clear(a: Vector3, b: Vector3) -> bool:
+	var steps := int(a.distance_to(b) / 0.35) + 1
+	for i in range(1, steps):
+		var p := a.lerp(b, float(i) / steps)
+		for r in wall_colliders:
+			if r.has_point(Vector2(p.x, p.z)):
+				return false
+	return true
+
+func _inside_house(p: Vector3) -> bool:
+	return HOUSE.has_point(Vector2(p.x, p.z))
+
+func _toast(msg: String, dur := 2.0) -> void:
+	toast = msg
+	toast_time = dur
+
+# ------------------------------------------------------------ main loop
 func _process(delta: float) -> void:
-    pulse += delta
-    toast_time = maxf(0.0, toast_time - delta)
-    _update_particles(delta)
-    camera_angle = sin(pulse * 0.55) * 0.9
-    if fade > 0.0:
-        fade = maxf(0.0, fade - delta * 2.2)
-        if pending_zone != "" and fade < 0.55:
-            zone = pending_zone
-            pending_zone = ""
-            player = HOUSE_ENTRY if zone == "house" else HOUSE_DOOR + Vector2(0, 70)
-            facing = Vector2.UP if zone == "house" else Vector2.DOWN
-    if state == "playing":
-        elapsed += delta
-        hide_timer = maxf(0.0, hide_timer - delta)
-        if hide_timer <= 0.0:
-            hide_cooldown = maxf(0.0, hide_cooldown - delta)
-        _move_player(delta)
-        _move_guards(delta)
-        _update_doors(delta)
-        _update_detection(delta)
-        if state == "playing":
-            _update_search(delta)
-            _collect_loot()
-            _check_escape()
-    _update_camera()
-    queue_redraw()
+	if shot_mode != "":
+		shot_frames += 1
+		for r in roof_nodes:
+			r.visible = not _inside_house(player_pos)
+		_update_doors(delta)
+		_update_camera(delta)
+		hud.queue_redraw()
+		if shot_frames == 40:
+			var img := get_viewport().get_texture().get_image()
+			img.save_png(OS.get_user_data_dir() + "/shot_%s.png" % shot_mode)
+			print("SHOT_SAVED ", OS.get_user_data_dir(), "/shot_", shot_mode, ".png")
+			get_tree().quit()
+		return
+	toast_time = maxf(0.0, toast_time - delta)
+	if state == "playing":
+		elapsed += delta
+		hide_timer = maxf(0.0, hide_timer - delta)
+		hide_cooldown = maxf(0.0, hide_cooldown - delta)
+		_update_player(delta)
+		_update_guards(delta)
+		_update_cameras(delta)
+		_update_detection(delta)
+		_update_search(delta)
+		_check_escape()
+	_update_doors(delta)
+	# roof hides while inside
+	var inside := _inside_house(player_pos)
+	for r in roof_nodes:
+		r.visible = not inside
+	# loot bobbing
+	var t := Time.get_ticks_msec() / 1000.0
+	for l in loots:
+		if not l["taken"] and is_instance_valid(l["node"]):
+			l["node"].rotation.y = t * 1.6
+			l["node"].position.y = l["pos"].y + sin(t * 2.6 + l["pos"].x) * 0.06
+	for s in search_spots:
+		if not s["done"] and is_instance_valid(s["node"]):
+			s["node"].position.y = 1.9 + sin(t * 3.0 + s["pos"].x) * 0.1
+	_update_camera(delta)
+	hud.queue_redraw()
 
-func _update_camera() -> void:
-    var ws := _world_size()
-    var target := player - Vector2(W, H) * 0.5
-    cam_offset = Vector2(
-        clampf(target.x, 0.0, maxf(0.0, ws.x - W)),
-        clampf(target.y, 0.0, maxf(0.0, ws.y - H)))
+func _update_player(delta: float) -> void:
+	var input_vec := Vector2.ZERO
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+		input_vec.y -= 1
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		input_vec.y += 1
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		input_vec.x -= 1
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		input_vec.x += 1
+	if joy_id != -1 and joy_vec.length() > 0.12:
+		input_vec = joy_vec
+	moving = input_vec.length() > 0.1
+	if moving:
+		input_vec = input_vec.normalized()
+		# camera-relative movement
+		var forward := Vector3(sin(cam_yaw), 0, cos(cam_yaw))
+		var right := Vector3(forward.z, 0, -forward.x)
+		var dir := (right * input_vec.x - forward * input_vec.y)
+		if dir.length() > 0.01:
+			dir = dir.normalized()
+			var speed := SNEAK_SPEED if hide_timer > 0 else PLAYER_SPEED
+			player_pos = _move_actor(player_pos, dir * speed * delta)
+			var target_yaw := atan2(dir.x, dir.z)
+			player_yaw = lerp_angle(player_yaw, target_yaw, minf(1.0, delta * 12.0))
+			walk_phase += delta * (7.0 if hide_timer > 0 else 10.5)
+			searching = -1
+			search_progress = 0.0
+	_sync_player_node()
+	_animate_character(player_parts, walk_phase, 1.0 if moving else 0.0)
+	player_node.visible = hide_timer <= 0 or int(Time.get_ticks_msec() / 160) % 2 == 0
 
-func _input_vector() -> Vector2:
-    var v := joy_vec
-    if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
-        v.x -= 1.0
-    if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
-        v.x += 1.0
-    if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
-        v.y -= 1.0
-    if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
-        v.y += 1.0
-    return v.limit_length(1.0)
+func _update_guards(delta: float) -> void:
+	for g in guards:
+		if g["wait"] > 0:
+			g["wait"] -= delta
+			_animate_character(g["parts"], g["phase"], 0.0)
+		else:
+			var target: Vector3 = g["route"][g["wp"]]
+			var to: Vector3 = target - g["pos"]
+			to.y = 0
+			if to.length() < 0.45:
+				g["wp"] = (g["wp"] + 1) % g["route"].size()
+				g["wait"] = randf_range(0.6, 1.6)
+			else:
+				var dir: Vector3 = to.normalized()
+				g["pos"] = _move_actor(g["pos"], dir * g["speed"] * delta)
+				g["yaw"] = lerp_angle(g["yaw"], atan2(dir.x, dir.z), minf(1.0, delta * 6.0))
+				g["phase"] += delta * 8.0
+				_animate_character(g["parts"], g["phase"], 0.85)
+		g["node"].position = g["pos"]
+		g["node"].rotation.y = g["yaw"]
+		g["cone"].position = g["pos"] + Vector3(0, 0.06, 0)
+		g["cone"].rotation.y = g["yaw"]
 
-func _move_player(delta: float) -> void:
-    var v := _input_vector()
-    walking = v.length() > 0.12 and not in_wardrobe
-    if in_wardrobe:
-        if v.length() > 0.4:
-            in_wardrobe = false
-            toast = _tr("خرجت من الخزانة", "You left the wardrobe")
-            toast_time = 1.0
-        return
-    if not walking:
-        return
-    facing = v.normalized()
-    walk_phase += delta * 12.0
-    search_target = null
-    search_progress = 0.0
-    var step := v * PLAYER_SPEED * delta
-    var nx := player + Vector2(step.x, 0)
-    if not _blocked(nx):
-        player.x = nx.x
-    var ny := player + Vector2(0, step.y)
-    if not _blocked(ny):
-        player.y = ny.y
+func _update_cameras(delta: float) -> void:
+	for c in cameras:
+		c["t"] += delta * 0.55
+		var yaw: float = c["base_yaw"] + sin(c["t"]) * 0.85
+		c["yaw"] = yaw
+		c["node"].rotation.y = yaw
+		c["cone"].rotation.y = yaw
 
-func _blocked(p: Vector2) -> bool:
-    var body := Rect2(p - Vector2(16, 14), Vector2(32, 28))
-    for w in _walls():
-        if body.intersects((w as Rect2).grow(-3)):
-            return true
-    if zone == "house":
-        for f in furniture:
-            if f["solid"] and body.intersects((f["r"] as Rect2).grow(-4)):
-                return true
-    var ws := _world_size()
-    return p.x < 30 or p.x > ws.x - 30 or p.y < 30 or p.y > ws.y - 30
-
-func _move_guards(delta: float) -> void:
-    for g in guards:
-        if g["zone"] != zone:
-            g["seeing"] = false
-            continue
-        var wp: Array = g["wp"]
-        var dest: Vector2 = wp[int(g["i"]) % wp.size()]
-        var pos: Vector2 = g["pos"]
-        var to := dest - pos
-        if to.length() < 8.0:
-            g["i"] = (int(g["i"]) + 1) % wp.size()
-        else:
-            var dir := to.normalized()
-            g["dir"] = dir
-            g["pos"] = pos + dir * float(g["speed"]) * delta
-            g["phase"] = float(g["phase"]) + delta * 10.0
-
-func _update_doors(delta: float) -> void:
-    if zone != "house":
-        return
-    for d in doors:
-        var near := player.distance_to(d["pos"]) < 95.0
-        var target_open := 1.0 if near else 0.0
-        d["open"] = move_toward(float(d["open"]), target_open, delta * 3.0)
-
-func _line_of_sight(a: Vector2, b: Vector2) -> bool:
-    var steps := int(a.distance_to(b) / 16.0)
-    for s in range(1, maxi(steps, 1)):
-        var p := a.lerp(b, float(s) / float(maxi(steps, 1)))
-        for w in _walls():
-            if (w as Rect2).grow(-2).has_point(p):
-                return false
-        if zone == "house":
-            for f in furniture:
-                if f["solid"] and (f["r"] as Rect2).grow(-6).has_point(p):
-                    return false
-    return true
-
-func _hidden() -> bool:
-    return hide_timer > 0.0 or in_wardrobe
+func _seen_by(pos: Vector3, yaw: float, range_v: float, half_angle: float) -> float:
+	# returns 0..1 strength, 0 = not seen
+	var to := player_pos - pos
+	to.y = 0
+	var dist := to.length()
+	if dist > range_v or dist < 0.01:
+		return 0.0
+	var facing := Vector3(sin(yaw), 0, cos(yaw))
+	var ang := facing.angle_to(to.normalized())
+	if ang > half_angle and dist > 1.6:
+		return 0.0
+	if not _los_clear(pos + Vector3(0, 1.5, 0), player_pos + Vector3(0, 1.2, 0)):
+		return 0.0
+	return clampf(1.15 - dist / range_v, 0.15, 1.0)
 
 func _update_detection(delta: float) -> void:
-    var seen := false
-    var fastest := 0.0
-    var vision := 250.0
-    for g in guards:
-        g["seeing"] = false
-        if g["zone"] != zone:
-            continue
-        var pos: Vector2 = g["pos"]
-        var dist := pos.distance_to(player)
-        if dist < TOUCH_CATCH_DIST and not in_wardrobe:
-            _caught()
-            return
-        if _hidden() or dist > vision:
-            continue
-        var to_player := (player - pos).normalized()
-        var in_cone := (g["dir"] as Vector2).dot(to_player) > cos(VISION_HALF_ANGLE)
-        if (in_cone or dist < 72.0) and _line_of_sight(pos, player):
-            g["seeing"] = true
-            seen = true
-            var rate := lerpf(0.45, 1.45, 1.0 - clampf(dist / vision, 0.0, 1.0))
-            fastest = maxf(fastest, rate)
-    # Street security camera on the house corner
-    if zone == "street" and not _hidden():
-        var cam_pos := Vector2(1210, 545)
-        var dist := cam_pos.distance_to(player)
-        var cam_dir := Vector2(sin(camera_angle), cos(camera_angle)).normalized()
-        if dist < 270.0 and cam_dir.dot((player - cam_pos).normalized()) > cos(0.5) \
-                and _line_of_sight(cam_pos, player):
-            seen = true
-            fastest = maxf(fastest, 0.8)
-    if seen:
-        detection = minf(1.0, detection + fastest * delta)
-    else:
-        detection = maxf(0.0, detection - 0.32 * delta)
-    max_detection = maxf(max_detection, detection)
-    if detection >= 1.0:
-        _caught()
+	var strength := 0.0
+	for g in guards:
+		strength = maxf(strength, _seen_by(g["pos"], g["yaw"], 9.5, 0.62))
+		if g["pos"].distance_to(player_pos) < 1.1 and hide_timer <= 0:
+			_caught()
+			return
+	for c in cameras:
+		strength = maxf(strength, _seen_by(Vector3(c["pos"].x, 0, c["pos"].z), c.get("yaw", PI), 8.5, 0.5) * 0.8)
+	if strength > 0 and hide_timer <= 0:
+		detection = minf(1.0, detection + delta * (0.35 + strength * 0.95))
+	else:
+		detection = maxf(0.0, detection - delta * 0.32)
+	peak_detection = maxf(peak_detection, detection)
+	if detection >= 1.0:
+		_caught()
 
 func _caught() -> void:
-    state = "caught"
-    detection = 1.0
-    toast = _tr("تم كشفك! حاول مرة أخرى", "Caught! Try again")
-    toast_time = 1.6
-
-func _collect_loot() -> void:
-    if zone != "house":
-        return
-    for item in loot:
-        if item["taken"] or item["zone"] != zone:
-            continue
-        if (item["pos"] as Vector2).distance_to(player) < 42.0:
-            item["taken"] = true
-            loot_value += int(item["value"])
-            loot_count += 1
-            _spawn_particles(item["pos"], Color("#ffd15c"), 16)
-            toast = _tr("غنيمة +%d$  (المجموع %d$)" % [int(item["value"]), loot_value],
-                "Loot +$%d  (total $%d)" % [int(item["value"]), loot_value])
-            toast_time = 1.5
-
-func _nearest_searchable():
-    if zone != "house":
-        return null
-    var best = null
-    var best_d := 95.0
-    for f in furniture:
-        if int(f["search"]) > 0 and not f["searched"]:
-            var c := (f["r"] as Rect2).get_center()
-            var d := c.distance_to(player)
-            if d < best_d:
-                best_d = d
-                best = f
-    return best
+	if state != "playing":
+		return
+	state = "caught"
+	_toast(_tr("تم كشفك!", "You were spotted!"), 3.0)
 
 func _update_search(delta: float) -> void:
-    if search_target == null:
-        return
-    search_progress += delta / SEARCH_TIME
-    if search_progress >= 1.0:
-        var f = search_target
-        f["searched"] = true
-        loot_value += int(f["search"])
-        loot_count += 1
-        _spawn_particles((f["r"] as Rect2).get_center(), Color("#ffe8a5"), 20)
-        toast = _tr("وجدت في %s: +%d$" % [f["label_ar"], int(f["search"])],
-            "Found in %s: +$%d" % [f["label_en"], int(f["search"])])
-        toast_time = 1.8
-        search_target = null
-        search_progress = 0.0
+	if searching < 0:
+		return
+	var s: Dictionary = search_spots[searching]
+	if player_pos.distance_to(s["pos"]) > 2.2:
+		searching = -1
+		search_progress = 0.0
+		return
+	search_progress += delta / 1.8
+	if search_progress >= 1.0:
+		s["done"] = true
+		s["node"].visible = false
+		loot += int(s["value"])
+		searching = -1
+		search_progress = 0.0
+		_toast(_tr("وجدت $%d!" % int(s["value"]), "Found $%d!" % int(s["value"])), 2.0)
 
 func _check_escape() -> void:
-    if zone != "street":
-        return
-    if player.distance_to(VAN_POS + Vector2(120, 20)) < 95.0:
-        if loot_value >= quota:
-            state = "won"
-            stars_earned = 1
-            if loot_value >= int(quota * 1.5):
-                stars_earned += 1
-            if elapsed <= _par_time() and max_detection < 0.65:
-                stars_earned += 1
-            stars_earned = clampi(stars_earned, 1, 3)
-            best_level = maxi(best_level, mini(level + 1, 20))
-            if stars_earned > int(best_stars.get(level, 0)):
-                best_stars[level] = stars_earned
-            _spawn_particles(player, Color("#ffd15c"), 30)
-            _save_progress()
+	if loot >= loot_target and player_pos.distance_to(CAR_POS) < 3.4:
+		state = "won"
+		var par := 150.0 + level * 12.0
+		stars = 1
+		if elapsed < par:
+			stars += 1
+		if peak_detection < 0.55:
+			stars += 1
+		best_stars[level] = maxi(int(best_stars.get(level, 0)), stars)
+		best_level = maxi(best_level, mini(level + 1, 20))
+		_save_progress()
+	elif loot >= loot_target and not _inside_house(player_pos):
+		_toast(_tr("اهرب إلى السيارة السوداء!", "Escape to the black car!"), 0.4)
 
-func _try_hide() -> void:
-    if hide_timer > 0.0 or hide_cooldown > 0.0 or in_wardrobe:
-        return
-    hide_timer = HIDE_DURATION
-    hide_cooldown = HIDE_COOLDOWN
-    toast = _tr("اختباء مؤقت", "Temporary hiding")
-    toast_time = 1.0
+func _update_doors(delta: float) -> void:
+	for d in doors:
+		var near := player_pos.distance_to(d["pos"]) < 2.0
+		for g in guards:
+			if g["pos"].distance_to(d["pos"]) < 2.0:
+				near = true
+		var target := 1.0 if near else 0.0
+		d["open"] = move_toward(d["open"], target, delta * 2.6)
+		d["node"].rotation.y = d["base"] + d["open"] * 1.85
+
+func _update_camera(delta: float) -> void:
+	var dist := 7.2 if _inside_house(player_pos) else 10.5
+	var pitch := maxf(cam_pitch, 0.95) if _inside_house(player_pos) else cam_pitch
+	var offset := Vector3(sin(cam_yaw) * cos(pitch), sin(pitch), cos(cam_yaw) * cos(pitch)) * dist
+	var target := player_pos + Vector3(0, 1.6, 0)
+	var desired := target + offset
+	desired.y = maxf(desired.y, 1.2)
+	if delta > 0 and camera.position.length() > 0:
+		camera.position = camera.position.lerp(desired, minf(1.0, delta * 7.0))
+	else:
+		camera.position = desired
+	camera.look_at(target, Vector3.UP)
 
 func _interact() -> void:
-    if state != "playing" or fade > 0.0:
-        return
-    if zone == "street" and player.distance_to(HOUSE_DOOR) < 95.0:
-        pending_zone = "house"
-        fade = 1.0
-        toast = _tr("دخلت %s" % house_name_ar, "Entered %s" % house_name_en)
-        toast_time = 1.6
-        return
-    if zone == "house" and player.distance_to(HOUSE_ENTRY) < 85.0:
-        pending_zone = "street"
-        fade = 1.0
-        return
-    if zone == "house":
-        # Hide wardrobe
-        for f in furniture:
-            if f["label_en"] == "Hide wardrobe" and \
-                    (f["r"] as Rect2).get_center().distance_to(player) < 110.0:
-                in_wardrobe = not in_wardrobe
-                toast = _tr("أنت مختبئ في الخزانة" if in_wardrobe else "خرجت من الخزانة",
-                    "Hidden in the wardrobe" if in_wardrobe else "You left the wardrobe")
-                toast_time = 1.4
-                return
-        var f = _nearest_searchable()
-        if f != null:
-            search_target = f
-            search_progress = 0.0
-            toast = _tr("تفتيش %s..." % f["label_ar"], "Searching %s..." % f["label_en"])
-            toast_time = SEARCH_TIME
+	if state != "playing":
+		return
+	# collect nearest loot
+	var best: Dictionary = {}
+	var best_d := 2.3
+	for l in loots:
+		if not l["taken"]:
+			var d := player_pos.distance_to(Vector3(l["pos"].x, 0, l["pos"].z))
+			if d < best_d:
+				best_d = d
+				best = l
+	if not best.is_empty():
+		best["taken"] = true
+		best["node"].visible = false
+		loot += int(best["value"])
+		_toast(_tr("غنيمة +$%d  (%d/%d)" % [int(best["value"]), loot, loot_target],
+			"Loot +$%d  (%d/%d)" % [int(best["value"]), loot, loot_target]), 1.8)
+		return
+	for i in range(search_spots.size()):
+		var s: Dictionary = search_spots[i]
+		if not s["done"] and player_pos.distance_to(s["pos"]) < 2.2:
+			searching = i
+			search_progress = 0.0
+			_toast(_tr("جارٍ التفتيش… ابقَ مكانك", "Searching… stay still"), 1.8)
+			return
+	_toast(_tr("لا شيء قريباً — اقترب من غنيمة أو علامة ؟", "Nothing near — find loot or a ? marker"), 1.6)
 
-func _spawn_particles(pos: Vector2, color: Color, count: int) -> void:
-    for n in range(count):
-        var angle := TAU * float(n) / float(count) + pulse
-        particles.append({"pos": pos, "zone": zone,
-            "vel": Vector2(cos(angle), sin(angle)) * (55.0 + float((n * 37) % 80)),
-            "life": 0.7, "color": color})
+func _hide() -> void:
+	if state == "playing" and hide_cooldown <= 0:
+		hide_timer = 2.5
+		hide_cooldown = 6.0
+		_toast(_tr("اختباء مؤقت", "Hidden"), 1.2)
 
-func _update_particles(delta: float) -> void:
-    for i in range(particles.size() - 1, -1, -1):
-        var p: Dictionary = particles[i]
-        var life := float(p["life"]) - delta
-        if life <= 0.0:
-            particles.remove_at(i)
-            continue
-        p["life"] = life
-        p["pos"] = (p["pos"] as Vector2) + (p["vel"] as Vector2) * delta
-        p["vel"] = (p["vel"] as Vector2) * (1.0 - 2.2 * delta)
-        particles[i] = p
-
-# ---------------------------------------------------------------- input
+# ------------------------------------------------------------ input
 func _input(event: InputEvent) -> void:
-    if event is InputEventScreenTouch:
-        if event.pressed:
-            _handle_press(event.position)
-        else:
-            joy_active = false
-            joy_vec = Vector2.ZERO
-    elif event is InputEventScreenDrag:
-        if joy_active:
-            joy_vec = ((event.position - joy_base) / 70.0).limit_length(1.0)
-    elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-        if event.pressed:
-            _handle_press(event.position)
-        else:
-            joy_active = false
-            joy_vec = Vector2.ZERO
-    elif event is InputEventMouseMotion and joy_active:
-        joy_vec = ((event.position - joy_base) / 70.0).limit_length(1.0)
-    elif event is InputEventKey and event.pressed and not event.echo:
-        if event.keycode == KEY_E or event.keycode == KEY_ENTER:
-            _interact()
-        elif event.keycode == KEY_SPACE and state == "playing":
-            _try_hide()
-        elif event.keycode == KEY_ESCAPE:
-            if state == "playing":
-                state = "paused"
-            elif state == "paused":
-                state = "playing"
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_E, KEY_F:
+				_interact()
+			KEY_SPACE, KEY_SHIFT:
+				_hide()
+			KEY_ESCAPE, KEY_P:
+				if state == "playing":
+					state = "paused"
+				elif state == "paused":
+					state = "playing"
+			KEY_ENTER:
+				_confirm()
+		return
+	var vp := get_viewport().get_visible_rect().size
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			_press(event.position, event.index, vp)
+		else:
+			if event.index == joy_id:
+				joy_id = -1
+				joy_vec = Vector2.ZERO
+			if event.index == cam_id:
+				cam_id = -1
+	elif event is InputEventScreenDrag:
+		if event.index == joy_id:
+			joy_vec = (event.position - joy_origin) / 70.0
+			if joy_vec.length() > 1.0:
+				joy_vec = joy_vec.normalized()
+		elif event.index == cam_id:
+			var d: Vector2 = event.position - cam_last
+			cam_last = event.position
+			cam_yaw -= d.x * 0.006
+			cam_pitch = clampf(cam_pitch + d.y * 0.004, 0.22, 1.25)
+	elif event is InputEventMouseButton:
+		if event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			_press(event.position, 99, vp)
+		elif not event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			joy_id = -1
+			cam_id = -1
+			joy_vec = Vector2.ZERO
+	elif event is InputEventMouseMotion and cam_id == 99:
+		cam_yaw -= event.relative.x * 0.006
+		cam_pitch = clampf(cam_pitch + event.relative.y * 0.004, 0.22, 1.25)
+	elif event is InputEventMouseMotion and joy_id == 99:
+		joy_vec = (event.position - joy_origin) / 70.0
+		if joy_vec.length() > 1.0:
+			joy_vec = joy_vec.normalized()
 
-func _handle_press(p: Vector2) -> void:
-    var s := Vector2(p.x * W / get_viewport_rect().size.x, p.y * H / get_viewport_rect().size.y)
-    if state == "menu":
-        if BTN_PRIMARY.has_point(s):
-            level = 1
-            _setup_level()
-        elif BTN_SECONDARY.has_point(s):
-            level = clampi(best_level, 1, 20)
-            _setup_level()
-        elif BTN_LANGUAGE.has_point(s):
-            language = "en" if language == "ar" else "ar"
-            _save_progress()
-    elif state == "paused":
-        if BTN_PRIMARY.has_point(s):
-            state = "playing"
-        elif BTN_SECONDARY.has_point(s):
-            state = "menu"
-    elif state == "won" or state == "caught":
-        if BTN_OVERLAY.has_point(s):
-            if state == "won" and level < 20:
-                level += 1
-            _setup_level()
-    elif state == "playing":
-        if s.distance_to(PAUSE_CENTER) <= PAUSE_RADIUS:
-            state = "paused"
-        elif s.distance_to(INTERACT_CENTER) <= INTERACT_RADIUS:
-            _interact()
-        elif s.distance_to(HIDE_CENTER) <= HIDE_RADIUS:
-            _try_hide()
-        elif s.x < W * 0.55 and s.y > 90.0:
-            joy_active = true
-            joy_base = s
-            joy_vec = Vector2.ZERO
+func _press(pos: Vector2, index: int, vp: Vector2) -> void:
+	# HUD buttons / menus first (coordinates match hud.gd layout at 1280x720)
+	var p := Vector2(pos.x * 1280.0 / vp.x, pos.y * 720.0 / vp.y)
+	if state != "playing":
+		hud.call("handle_menu_tap", p)
+		return
+	if p.distance_to(Vector2(1215, 62)) < 46:
+		state = "paused"
+		return
+	if p.distance_to(Vector2(1150, 590)) < 62:
+		_interact()
+		return
+	if p.distance_to(Vector2(1015, 625)) < 54:
+		_hide()
+		return
+	if p.x < 560:
+		joy_id = index
+		joy_origin = pos
+		joy_vec = Vector2.ZERO
+	else:
+		cam_id = index
+		cam_last = pos
 
-# ---------------------------------------------------------------- drawing
-func _draw() -> void:
-    draw_set_transform(-cam_offset, 0.0, Vector2.ONE)
-    if zone == "street":
-        _draw_street()
-    else:
-        _draw_house()
-    _draw_cones()
-    _draw_loot()
-    _draw_actors()
-    _draw_particles()
-    # Night tint + lamp glows
-    draw_rect(Rect2(cam_offset, Vector2(W, H)), Color(0.04, 0.07, 0.18, 0.20))
-    draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-    _draw_hud()
-    if state == "playing" and detection > 0.6:
-        var a := 0.10 + 0.10 * sin(pulse * 10.0)
-        draw_rect(Rect2(0, 0, W, 10), Color(0.9, 0.2, 0.2, a))
-        draw_rect(Rect2(0, H - 10, W, 10), Color(0.9, 0.2, 0.2, a))
-        draw_rect(Rect2(0, 0, 10, H), Color(0.9, 0.2, 0.2, a))
-        draw_rect(Rect2(W - 10, 0, 10, H), Color(0.9, 0.2, 0.2, a))
-    if state != "playing":
-        _draw_overlay()
-    if fade > 0.0:
-        draw_rect(Rect2(0, 0, W, H), Color(0, 0, 0, fade))
+func _confirm() -> void:
+	match state:
+		"menu":
+			_setup_level(1)
+		"won":
+			_setup_level(level + 1 if level < 20 else 1)
+		"caught":
+			_setup_level(level)
+		"paused":
+			state = "playing"
 
-func _tex_rect(t: Texture2D, r: Rect2, modulate := Color.WHITE) -> void:
-    if t:
-        draw_texture_rect(t, r, false, modulate)
-
-func _tile_area(n: int, r: Rect2, tile := 64.0, modulate := Color.WHITE) -> void:
-    var t := _tile(n)
-    if t == null:
-        draw_rect(r, Color("#444444"))
-        return
-    var x := r.position.x
-    while x < r.end.x:
-        var y := r.position.y
-        while y < r.end.y:
-            var w := minf(tile, r.end.x - x)
-            var h := minf(tile, r.end.y - y)
-            draw_texture_rect_region(t, Rect2(x, y, w, h),
-                Rect2(0, 0, 64.0 * w / tile, 64.0 * h / tile), modulate)
-            y += tile
-        x += tile
-
-func _city_tile(col: int, row: int, r: Rect2, modulate := Color.WHITE) -> void:
-    var t: Texture2D = tex.get("city", null)
-    if t:
-        draw_texture_rect_region(t, r, Rect2(col * 17, row * 17, 16, 16), modulate)
-
-func _draw_street() -> void:
-    # Grass, sidewalk, road
-    _tile_area(1, Rect2(0, 0, STREET_SIZE.x, 660), 64, Color(0.75, 0.85, 0.75))
-    _tile_area(7, Rect2(0, 560, STREET_SIZE.x, 110), 64, Color(0.8, 0.85, 0.88))
-    draw_rect(Rect2(0, 670, STREET_SIZE.x, 270), Color("#2b2f36"))
-    for x in range(20, int(STREET_SIZE.x), 120):
-        draw_rect(Rect2(x, 798, 64, 9), Color("#e8d98a"))
-    draw_rect(Rect2(0, 670, STREET_SIZE.x, 8), Color("#cfd4d8"))
-    # Neighbour houses (roofs)
-    _draw_house_block(Rect2(60, 120, 300, 300), Color("#7a4a3a"), "")
-    _draw_house_block(Rect2(1320, 120, 300, 300), Color("#4a5a6a"), "")
-    # Target house with garden, path, lit windows, front door
-    draw_rect(Rect2(430, 90, 820, 480), Color(0, 0, 0, 0.18))
-    _draw_house_block(Rect2(470, 120, 740, 420), Color("#8a4438") if level % 2 == 1 else Color("#44586e"),
-        _tr(house_name_ar, house_name_en))
-    _tile_area(7, Rect2(790, 540, 100, 140), 50, Color(0.9, 0.9, 0.85))
-    # Door + porch light + prompt ring
-    draw_rect(Rect2(798, 492, 84, 62), Color("#5a3a22"))
-    draw_rect(Rect2(806, 500, 68, 54), Color("#7a4e2c"))
-    draw_circle(Vector2(862, 528), 5, Color("#ffd76a"))
-    draw_circle(HOUSE_DOOR + Vector2(0, -70), 60, Color(1.0, 0.8, 0.4, 0.10))
-    var ring := 0.5 + 0.3 * sin(pulse * 4.0)
-    draw_arc(HOUSE_DOOR + Vector2(0, 26), 44.0, 0.0, TAU, 40, Color(1.0, 0.85, 0.4, ring), 4.0)
-    _draw_text(_tr("باب البيت", "HOUSE DOOR"), HOUSE_DOOR + Vector2(0, 92), 19, Color("#ffe8a5"), true)
-    # Windows glow
-    for wx in [560.0, 680.0, 960.0, 1080.0]:
-        draw_rect(Rect2(wx, 470, 56, 44), Color("#ffd98a"))
-        draw_rect(Rect2(wx, 470, 56, 44), Color("#3a2e22"), false, 4.0)
-        draw_line(Vector2(wx + 28, 470), Vector2(wx + 28, 514), Color("#3a2e22"), 3.0)
-    # Trees and lamps
-    for p in [Vector2(400, 220), Vector2(1280, 240), Vector2(380, 520), Vector2(1300, 520), Vector2(150, 540)]:
-        _tex_rect(_tile(182), Rect2(p - Vector2(52, 52), Vector2(104, 104)))
-    for p in [Vector2(300, 600), Vector2(700, 600), Vector2(1100, 600), Vector2(1500, 600)]:
-        draw_circle(p, 85, Color(1.0, 0.8, 0.45, 0.10))
-        draw_line(p, p + Vector2(0, 46), Color("#9aa4aa"), 6.0)
-        draw_circle(p, 10, Color("#ffe3a1"))
-    # Cars: escape van (blue) + parked red car
-    _draw_car_sprite("car_blue", Rect2(120, 735, 200, 105), 90.0)
-    _draw_text(_tr("سيارة الهروب", "GETAWAY VAN"), Vector2(220, 725), 19, Color("#bfe3ff"), true)
-    draw_arc(VAN_POS + Vector2(120, 20), 52.0, 0.0, TAU, 40, Color(0.5, 0.85, 1.0, ring), 4.0)
-    _draw_car_sprite("car_red", Rect2(1180, 695, 160, 88), 90.0)
-    _draw_car_sprite("car_green", Rect2(1420, 820, 160, 88), 90.0)
-    # Security camera on house corner
-    var cam_pos := Vector2(1210, 545)
-    draw_rect(Rect2(cam_pos - Vector2(16, 12), Vector2(32, 24)), Color("#22262c"))
-    draw_circle(cam_pos + Vector2(sin(camera_angle), cos(camera_angle)) * 14.0, 7, Color("#e83a30"))
-    _draw_text(_tr("كاميرا", "CAMERA"), cam_pos + Vector2(0, -26), 15, Color("#ff9a8a"), true)
-
-func _draw_house_block(r: Rect2, roof: Color, label: String) -> void:
-    draw_rect(Rect2(r.position + Vector2(10, 14), r.size), Color(0, 0, 0, 0.35))
-    draw_rect(r, Color("#e8e0d0"))
-    var roof_r := Rect2(r.position + Vector2(14, 14), r.size - Vector2(28, 90))
-    draw_rect(roof_r, roof)
-    for y in range(int(roof_r.position.y) + 18, int(roof_r.end.y), 34):
-        draw_line(Vector2(roof_r.position.x + 8, y), Vector2(roof_r.end.x - 8, y), roof.darkened(0.22), 5.0)
-    draw_rect(roof_r, roof.darkened(0.35), false, 6.0)
-    draw_rect(Rect2(r.get_center().x - 34, r.position.y + 60, 68, 54), Color("#6a6f76"))
-    draw_rect(Rect2(r.get_center().x - 34, r.position.y + 60, 68, 54), Color("#454a50"), false, 4.0)
-    if label != "":
-        draw_rect(Rect2(r.get_center().x - 130, r.position.y + 22, 260, 40), Color(0, 0, 0, 0.45), true, 10.0)
-        _draw_text(label, Vector2(r.get_center().x, r.position.y + 50), 24, Color("#ffe8a5"), true)
-
-func _draw_car_sprite(name: String, r: Rect2, rot_deg: float) -> void:
-    var t: Texture2D = tex.get(name, null)
-    if t == null:
-        return
-    draw_circle(r.get_center() + Vector2(4, 8), r.size.x * 0.42, Color(0, 0, 0, 0.30))
-    draw_set_transform(r.get_center() - cam_offset, deg_to_rad(rot_deg), Vector2.ONE)
-    draw_texture_rect(t, Rect2(-r.size.y / 2.0, -r.size.x / 2.0, r.size.y, r.size.x), false)
-    draw_set_transform(-cam_offset, 0.0, Vector2.ONE)
-
-func _draw_house() -> void:
-    draw_rect(Rect2(0, 0, HOUSE_SIZE.x, HOUSE_SIZE.y), Color("#171d26"))
-    # Room floors
-    _tile_area(42, Rect2(82, 82, 478, 388), 64)                    # kitchen wood
-    _tile_area(7, Rect2(82, 82, 478, 200), 64, Color(0.92, 0.95, 0.95))  # kitchen tile top
-    _tile_area(96, Rect2(1000, 82, 478, 388), 64)                  # bedroom
-    _tile_area(7, Rect2(1200, 570, 278, 268), 64, Color(0.85, 0.93, 0.97))  # bathroom
-    _tile_area(42, Rect2(82, 490, 1098, 348), 64)                  # living
-    _tile_area(69, Rect2(580, 82, 400, 756), 64, Color(0.95, 0.9, 0.85))    # hallway
-    # Rugs
-    draw_rect(Rect2(170, 600, 300, 190), Color("#9e4a3a"))
-    draw_rect(Rect2(182, 612, 276, 166), Color("#b45a44"))
-    draw_rect(Rect2(182, 612, 276, 166), Color("#e8c98a"), false, 4.0)
-    draw_rect(Rect2(1075, 270, 240, 150), Color("#3a6e5e"))
-    draw_rect(Rect2(1087, 282, 216, 126), Color("#47826f"))
-    draw_rect(Rect2(1087, 282, 216, 126), Color("#e8c98a"), false, 4.0)
-    # Room labels
-    _draw_text(_tr("المطبخ", "KITCHEN"), Vector2(320, 455), 20, Color(1, 1, 1, 0.5), true)
-    _draw_text(_tr("غرفة النوم", "BEDROOM"), Vector2(1240, 455), 20, Color(1, 1, 1, 0.5), true)
-    _draw_text(_tr("الصالة", "LIVING ROOM"), Vector2(330, 825), 20, Color(1, 1, 1, 0.5), true)
-    _draw_text(_tr("الحمام", "BATHROOM"), Vector2(1340, 825), 20, Color(1, 1, 1, 0.5), true)
-    _draw_text(_tr("الممر", "HALLWAY"), Vector2(780, 180), 20, Color(1, 1, 1, 0.5), true)
-    # Furniture with shadows
-    for f in furniture:
-        var r: Rect2 = f["r"]
-        draw_rect(Rect2(r.position + Vector2(5, 8), r.size), Color(0, 0, 0, 0.28))
-        if _draw_furniture_special(f):
-            pass
-        else:
-            _draw_furniture_tiles(f)
-        var tiles: Array = []
-        var cols := int(ceil(sqrt(float(tiles.size()))))
-        if tiles.size() <= 3:
-            cols = tiles.size()
-        var rows := int(ceil(float(tiles.size()) / float(cols)))
-        for i in range(tiles.size()):
-            var cx := i % cols
-            var cy := i / cols
-            var cell := Rect2(r.position.x + r.size.x * cx / cols,
-                r.position.y + r.size.y * cy / rows,
-                r.size.x / cols, r.size.y / rows)
-            var mod := Color(0.55, 0.55, 0.55) if f["searched"] else Color.WHITE
-            _tex_rect(_tile(int(tiles[i])), cell, mod)
-        if int(f["search"]) > 0 and not f["searched"]:
-            var c := r.get_center()
-            var a := 0.55 + 0.35 * sin(pulse * 4.0)
-            draw_circle(c + Vector2(r.size.x * 0.32, -r.size.y * 0.32), 13, Color(1.0, 0.8, 0.3, a))
-            _draw_text("?", c + Vector2(r.size.x * 0.32, -r.size.y * 0.32 + 7), 20, Color("#3a2a10"), true)
-    # Walls with trim
-    for w in walls_house:
-        var r: Rect2 = w
-        draw_rect(Rect2(r.position + Vector2(4, 6), r.size), Color(0, 0, 0, 0.35))
-        draw_rect(r, Color("#e6dcc8"))
-        draw_rect(r, Color("#8a7a5c"), false, 3.0)
-    # Interior doors (swing open near player)
-    for d in doors:
-        var pos: Vector2 = d["pos"]
-        var open_amt := float(d["open"])
-        var length := 78.0
-        var base := Vector2.DOWN if d["vertical"] else Vector2.RIGHT
-        var ang := base.angle() + open_amt * 1.35
-        var end := pos + Vector2(cos(ang), sin(ang)) * length
-        draw_line(pos, end, Color("#7a4e2c"), 10.0)
-        draw_line(pos, end, Color("#9a6a3e"), 5.0)
-        draw_circle(pos, 6, Color("#454a50"))
-    # Front door inside + exit ring
-    draw_rect(Rect2(720, 830, 120, 34), Color("#5a3a22"))
-    var ring := 0.5 + 0.3 * sin(pulse * 4.0)
-    draw_arc(HOUSE_ENTRY, 42.0, 0.0, TAU, 40, Color(1.0, 0.85, 0.4, ring), 4.0)
-    _draw_text(_tr("الخروج", "EXIT"), HOUSE_ENTRY + Vector2(0, 66), 18, Color("#ffe8a5"), true)
-    # Warm room lights
-    for p in [Vector2(320, 280), Vector2(1240, 280), Vector2(330, 660), Vector2(780, 460), Vector2(1340, 700)]:
-        draw_circle(p, 150, Color(1.0, 0.82, 0.5, 0.07))
-        draw_circle(p, 80, Color(1.0, 0.82, 0.5, 0.06))
-
-func _draw_furniture_tiles(f: Dictionary) -> void:
-    var r: Rect2 = f["r"]
-    var tiles: Array = f["tiles"]
-    var cols := int(ceil(sqrt(float(tiles.size()))))
-    if tiles.size() <= 3:
-        cols = tiles.size()
-    var rows := int(ceil(float(tiles.size()) / float(cols)))
-    for i in range(tiles.size()):
-        var cx := i % cols
-        var cy := i / cols
-        var cell := Rect2(r.position.x + r.size.x * cx / cols,
-            r.position.y + r.size.y * cy / rows,
-            r.size.x / cols, r.size.y / rows)
-        var mod := Color(0.55, 0.55, 0.55) if f["searched"] else Color.WHITE
-        _tex_rect(_tile(int(tiles[i])), cell, mod)
-
-func _draw_furniture_special(f: Dictionary) -> bool:
-    var r: Rect2 = f["r"]
-    var label := str(f["label_en"])
-    var dim := 0.55 if f["searched"] else 1.0
-    match label:
-        "Bed":
-            draw_rect(r, Color("#6a4a2e") * dim, true, 10.0)
-            draw_rect(r.grow(-8), Color("#e8e4da") * dim, true, 8.0)
-            draw_rect(Rect2(r.position + Vector2(8, 34), Vector2(r.size.x - 16, r.size.y - 42)),
-                Color("#3e6e8e") * dim, true, 8.0)
-            draw_rect(Rect2(r.position + Vector2(14, 12), Vector2(70, 26)), Color("#ffffff") * dim, true, 8.0)
-            draw_rect(Rect2(r.position + Vector2(r.size.x - 84, 12), Vector2(70, 26)), Color("#ffffff") * dim, true, 8.0)
-            return true
-        "Wardrobe", "Hide wardrobe", "Display cabinet", "Pantry":
-            draw_rect(r, Color("#7a5636") * dim, true, 8.0)
-            draw_rect(r.grow(-6), Color("#8f6a42") * dim, true, 6.0)
-            draw_line(Vector2(r.get_center().x, r.position.y + 6),
-                Vector2(r.get_center().x, r.end.y - 6), Color("#5a3f26") * dim, 4.0)
-            draw_circle(r.get_center() + Vector2(-10, 0), 5, Color("#ffd76a") * dim)
-            draw_circle(r.get_center() + Vector2(10, 0), 5, Color("#ffd76a") * dim)
-            draw_rect(r, Color("#4e3822") * dim, false, 3.0)
-            return true
-        "Desk", "Dining table", "Kitchen table", "Coffee table", "Hall table":
-            draw_rect(r, Color("#9a6f45") * dim, true, 8.0)
-            draw_rect(r.grow(-8), Color("#b08256") * dim, true, 6.0)
-            draw_rect(Rect2(r.get_center() - Vector2(26, 16), Vector2(52, 32)), Color("#e8e0cc") * dim, true, 4.0)
-            return true
-        "Fridge":
-            draw_rect(r, Color("#cfd8dc") * dim, true, 8.0)
-            draw_line(Vector2(r.position.x + 6, r.position.y + 30),
-                Vector2(r.end.x - 6, r.position.y + 30), Color("#90a4ae") * dim, 4.0)
-            draw_line(Vector2(r.end.x - 14, r.position.y + 12),
-                Vector2(r.end.x - 14, r.position.y + 26), Color("#607d8b") * dim, 5.0)
-            return true
-        "Bathtub":
-            draw_rect(r, Color("#eceff1") * dim, true, 18.0)
-            draw_rect(r.grow(-12), Color("#a8d8ea") * dim, true, 14.0)
-            draw_circle(r.position + Vector2(24, r.size.y / 2.0), 8, Color("#90a4ae") * dim)
-            return true
-        "Drawers", "Bath cabinet":
-            draw_rect(r, Color("#8f6a42") * dim, true, 6.0)
-            for i in range(3):
-                var y := r.position.y + 8.0 + float(i) * (r.size.y - 16.0) / 3.0
-                draw_rect(Rect2(r.position.x + 8, y, r.size.x - 16, (r.size.y - 24.0) / 3.0),
-                    Color("#a67c52") * dim, true, 4.0)
-                draw_circle(Vector2(r.get_center().x, y + (r.size.y - 24.0) / 6.0), 4, Color("#ffd76a") * dim)
-            return true
-    return false
-
-func _draw_cones() -> void:
-    if state == "menu":
-        return
-    for g in guards:
-        if g["zone"] != zone:
-            continue
-        var pos: Vector2 = g["pos"]
-        var base := (g["dir"] as Vector2).angle()
-        var points := PackedVector2Array([pos])
-        for s in range(19):
-            var a := base - VISION_HALF_ANGLE + 2.0 * VISION_HALF_ANGLE * float(s) / 18.0
-            points.append(pos + Vector2(cos(a), sin(a)) * 250.0)
-        var seeing: bool = g["seeing"]
-        draw_colored_polygon(points,
-            Color(0.95, 0.25, 0.2, 0.22) if seeing else Color(1.0, 0.82, 0.35, 0.11))
-    if zone == "street":
-        var cam_pos := Vector2(1210, 545)
-        var base := Vector2(sin(camera_angle), cos(camera_angle)).angle()
-        var points := PackedVector2Array([cam_pos])
-        for s in range(15):
-            var a := base - 0.5 + float(s) / 14.0
-            points.append(cam_pos + Vector2(cos(a), sin(a)) * 270.0)
-        draw_colored_polygon(points, Color(0.95, 0.3, 0.25, 0.10))
-
-func _draw_loot() -> void:
-    if zone != "house":
-        return
-    for item in loot:
-        if item["taken"]:
-            continue
-        var p: Vector2 = item["pos"]
-        var bob := sin(pulse * 3.5 + p.x) * 3.0
-        draw_circle(p + Vector2(0, bob), 30, Color(1.0, 0.8, 0.3, 0.16 + 0.07 * sin(pulse * 4.0)))
-        match str(item["kind"]):
-            "cash":
-                draw_rect(Rect2(p + Vector2(-20, -12 + bob), Vector2(40, 24)), Color("#3f9e57"), true, 4.0)
-                draw_rect(Rect2(p + Vector2(-20, -12 + bob), Vector2(40, 24)), Color("#256b38"), false, 3.0)
-                draw_circle(p + Vector2(0, bob), 8, Color("#c9f2d2"))
-                _draw_text("$", p + Vector2(0, 6 + bob), 18, Color("#14532a"), true)
-            "jewel":
-                var pts := PackedVector2Array([
-                    p + Vector2(0, -20 + bob), p + Vector2(16, -4 + bob),
-                    p + Vector2(0, 20 + bob), p + Vector2(-16, -4 + bob)])
-                draw_colored_polygon(pts, Color("#57d7e8"))
-                draw_polyline(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]]), Color("#e8fbff"), 3.0)
-            "laptop":
-                draw_rect(Rect2(p + Vector2(-22, -16 + bob), Vector2(44, 30)), Color("#2b3138"), true, 4.0)
-                draw_rect(Rect2(p + Vector2(-18, -12 + bob), Vector2(36, 22)), Color("#7fd4ff"), true, 2.0)
-                draw_rect(Rect2(p + Vector2(-26, 14 + bob), Vector2(52, 7)), Color("#454c55"), true, 3.0)
-        _draw_text("%d$" % int(item["value"]), p + Vector2(0, 42 + bob), 16, Color("#ffe8a5"), true)
-
-func _draw_actor(tex_name: String, pos: Vector2, dir: Vector2, phase: float,
-        is_walking: bool, modulate := Color.WHITE) -> void:
-    var t: Texture2D = tex.get(tex_name, null)
-    draw_circle(pos + Vector2(2, 16), 20, Color(0, 0, 0, 0.35))
-    if t == null:
-        draw_circle(pos, 20, Color.WHITE)
-        return
-    var bob := absf(sin(phase)) * 4.0 if is_walking else 0.0
-    var size := Vector2(58, 76)
-    # Character sprites face right; rotate toward movement direction.
-    draw_set_transform(pos + Vector2(0, -bob) - cam_offset, dir.angle(), Vector2.ONE)
-    draw_texture_rect(t, Rect2(-size.x / 2.0, -size.y / 2.0, size.x, size.y), false, modulate)
-    draw_set_transform(-cam_offset, 0.0, Vector2.ONE)
-
-func _draw_actors() -> void:
-    var actors: Array = []
-    for g in guards:
-        if g["zone"] == zone:
-            actors.append({"y": (g["pos"] as Vector2).y, "g": g})
-    actors.append({"y": player.y, "g": null})
-    actors.sort_custom(func(a, b): return a["y"] < b["y"])
-    for a in actors:
-        if a["g"] == null:
-            if in_wardrobe:
-                continue
-            var mod := Color(1, 1, 1, 0.55) if hide_timer > 0.0 else Color.WHITE
-            _draw_actor("player_hold" if loot_count > 0 else "player",
-                player, facing, walk_phase, walking, mod)
-            if hide_timer > 0.0:
-                draw_arc(player, 40.0, -PI / 2.0,
-                    -PI / 2.0 + TAU * hide_timer / HIDE_DURATION, 36, Color("#57d9a3"), 4.0)
-            if search_target != null:
-                draw_arc(player + Vector2(0, -58), 20.0, -PI / 2.0,
-                    -PI / 2.0 + TAU * search_progress, 32, Color("#ffd76a"), 6.0)
-        else:
-            var g: Dictionary = a["g"]
-            _draw_actor(str(g["tex"]), g["pos"], g["dir"], float(g["phase"]), true)
-            if g["seeing"]:
-                _draw_text("!", (g["pos"] as Vector2) + Vector2(0, -52), 36, Color("#ff6b5e"), true)
-
-func _draw_particles() -> void:
-    for p in particles:
-        if p["zone"] != zone:
-            continue
-        var color: Color = p["color"]
-        color.a = clampf(float(p["life"]) / 0.7, 0.0, 1.0)
-        draw_circle(p["pos"], 4.0, color)
-
-func _format_time(t: float) -> String:
-    var total := int(t)
-    return "%d:%02d" % [int(total / 60), total % 60]
-
-func _objective_text() -> String:
-    if loot_value < quota:
-        return _tr("اجمع غنيمة بقيمة %d$ على الأقل (%d$)" % [quota, loot_value],
-            "Steal at least $%d of loot ($%d)" % [quota, loot_value])
-    return _tr("اهرب إلى سيارة الهروب!", "Escape to the getaway van!")
-
-func _interact_prompt() -> String:
-    if state != "playing":
-        return ""
-    if zone == "street" and player.distance_to(HOUSE_DOOR) < 95.0:
-        return _tr("ادخل البيت", "Enter house")
-    if zone == "house" and player.distance_to(HOUSE_ENTRY) < 85.0:
-        return _tr("اخرج من البيت", "Leave house")
-    if zone == "house":
-        for f in furniture:
-            if f["label_en"] == "Hide wardrobe" and \
-                    (f["r"] as Rect2).get_center().distance_to(player) < 110.0:
-                return _tr("اختبئ في الخزانة", "Hide in wardrobe")
-        var f = _nearest_searchable()
-        if f != null:
-            return _tr("فتّش %s" % f["label_ar"], "Search %s" % f["label_en"])
-    return ""
-
-func _draw_hud() -> void:
-    if state == "menu":
-        return
-    draw_rect(Rect2(0, 0, W, 68), Color(0.05, 0.08, 0.12, 0.88))
-    draw_line(Vector2(0, 67), Vector2(W, 67), Color("#c9a45b"), 2.0)
-    _draw_text("SMART THIEF", Vector2(24, 42), 26, Color("#f6f0df"), false)
-    _draw_text(_tr("المرحلة %02d" % level, "LEVEL %02d" % level), Vector2(110, 62), 15, Color("#f2ce78"), true)
-    _draw_text(_objective_text(), Vector2(640, 42), 20,
-        Color("#8fe3a8") if loot_value >= quota else Color("#f4e1aa"), true)
-    _draw_text(_format_time(elapsed), Vector2(1080, 42), 24, Color("#d2ded8"), true)
-    draw_circle(PAUSE_CENTER, PAUSE_RADIUS, Color("#273a40"))
-    _draw_text("Ⅱ", PAUSE_CENTER + Vector2(0, 9), 26, Color.WHITE, true)
-    # Detection meter
-    if state == "playing" or state == "caught":
-        draw_rect(Rect2(340, 76, 600, 13), Color(0, 0, 0, 0.5), true, 6.0)
-        if detection > 0.0:
-            draw_rect(Rect2(340, 76, 600.0 * detection, 13),
-                Color("#ffd15c").lerp(Color("#e83a30"), detection), true, 6.0)
-        _draw_text(_tr("الكشف", "DETECTION"), Vector2(640, 106), 14, Color(1, 1, 1, 0.65), true)
-    if toast_time > 0.0 and toast != "":
-        draw_rect(Rect2(390, 118, 500, 46), Color(0.08, 0.16, 0.17, 0.92), true, 12.0)
-        _draw_text(toast, Vector2(640, 148), 19, Color("#f4e6bd"), true)
-    if state != "playing":
-        return
-    # Joystick
-    if joy_active:
-        draw_circle(joy_base, 72, Color(1, 1, 1, 0.10))
-        draw_arc(joy_base, 72.0, 0.0, TAU, 40, Color(1, 1, 1, 0.35), 3.0)
-        draw_circle(joy_base + joy_vec * 48.0, 34, Color(1, 1, 1, 0.30))
-    else:
-        draw_circle(Vector2(120, 600), 62, Color(1, 1, 1, 0.07))
-        draw_arc(Vector2(120, 600), 62.0, 0.0, TAU, 40, Color(1, 1, 1, 0.22), 3.0)
-        draw_circle(Vector2(120, 600), 28, Color(1, 1, 1, 0.16))
-    # Interact + hide buttons
-    var prompt := _interact_prompt()
-    var i_col := Color("#b17a3d") if prompt != "" else Color(0.25, 0.28, 0.32, 0.75)
-    draw_circle(INTERACT_CENTER, INTERACT_RADIUS, i_col)
-    draw_arc(INTERACT_CENTER, INTERACT_RADIUS, 0.0, TAU, 44, Color(1, 1, 1, 0.5), 3.0)
-    _draw_text(_tr("تفاعل", "USE"), INTERACT_CENTER + Vector2(0, 8), 24, Color.WHITE, true)
-    if prompt != "":
-        draw_rect(Rect2(INTERACT_CENTER + Vector2(-150, -108), Vector2(300, 40)),
-            Color(0, 0, 0, 0.75), true, 10.0)
-        _draw_text(prompt, INTERACT_CENTER + Vector2(0, -80), 19, Color("#ffe8a5"), true)
-    var h_col := Color("#245a56")
-    var h_label := _tr("اختباء", "HIDE")
-    if hide_timer > 0.0:
-        h_col = Color("#2e8a6e")
-        h_label = _tr("مختبئ", "HIDDEN")
-    elif hide_cooldown > 0.0:
-        h_col = Color("#3c464c")
-        h_label = "%.0f" % ceilf(hide_cooldown)
-    draw_circle(HIDE_CENTER, HIDE_RADIUS, h_col)
-    draw_arc(HIDE_CENTER, HIDE_RADIUS, 0.0, TAU, 40, Color(1, 1, 1, 0.4), 3.0)
-    _draw_text(h_label, HIDE_CENTER + Vector2(0, 7), 19, Color.WHITE, true)
-
-func _draw_star(center: Vector2, radius: float, filled: bool) -> void:
-    var points := PackedVector2Array()
-    for i in range(10):
-        var r := radius if i % 2 == 0 else radius * 0.45
-        var a := -PI / 2.0 + TAU * float(i) / 10.0
-        points.append(center + Vector2(cos(a), sin(a)) * r)
-    draw_colored_polygon(points, Color("#ffd15c") if filled else Color("#4a565e"))
-
-func _total_stars() -> int:
-    var total := 0
-    for lv in best_stars.keys():
-        total += int(best_stars[lv])
-    return total
-
-func _draw_overlay() -> void:
-    if state == "menu":
-        draw_rect(Rect2(0, 0, W, H), Color(0.02, 0.04, 0.09, 0.55))
-        draw_rect(Rect2(340, 60, 600, 620), Color(0.07, 0.13, 0.18, 0.94), true, 28.0)
-        draw_rect(Rect2(352, 72, 576, 596), Color("#c9a45b"), false, 2.0)
-        _draw_actor_screen("player", Vector2(640, 205), 2.0)
-        _draw_text(_tr("اللص الذكي", "SMART THIEF"), Vector2(640, 330), 52, Color("#f5d58b"), true)
-        _draw_text(_tr("اسرق البيوت… واهرب دون أن تُكشف", "ROB THE HOUSES. ESCAPE UNSEEN."),
-            Vector2(640, 372), 20, Color("#d2ded8"), true)
-        _draw_text(_tr("نجومك: %d / 60" % _total_stars(), "YOUR STARS: %d / 60" % _total_stars()),
-            Vector2(640, 402), 17, Color("#f2ce78"), true)
-        _draw_button(BTN_PRIMARY, _tr("ابدأ اللعب", "NEW GAME"), Color("#b17a3d"))
-        _draw_button(BTN_SECONDARY, _tr("متابعة المرحلة %02d" % best_level,
-            "CONTINUE — LEVEL %02d" % best_level), Color("#376d68"))
-        _draw_text(_tr("اللغة: العربية / English  •  اضغط للتغيير",
-            "LANGUAGE: English / العربية  •  TAP TO SWITCH"), Vector2(640, 638), 16, Color("#d2c59f"), true)
-        return
-    draw_rect(Rect2(0, 0, W, H), Color(0.02, 0.04, 0.08, 0.78))
-    draw_rect(Rect2(340, 110, 600, 500), Color("#1d3038"), true, 28.0)
-    draw_rect(Rect2(352, 122, 576, 476), Color("#c9a45b"), false, 2.0)
-    var heading := ""
-    var sub := ""
-    if state == "paused":
-        heading = _tr("اللعبة متوقفة", "PAUSED")
-        sub = _tr("خذ وقتك ثم أكمل السرقة", "Take a breath, then continue")
-    elif state == "won":
-        heading = _tr("هربت بالغنيمة!", "CLEAN GETAWAY!")
-        sub = _tr("غنيمتك %d$ في %s" % [loot_value, _format_time(elapsed)],
-            "You stole $%d in %s" % [loot_value, _format_time(elapsed)])
-    elif state == "caught":
-        heading = _tr("تم كشفك!", "YOU WERE SPOTTED")
-        sub = _tr("ابتعد عن مخاريط الرؤية والكاميرات", "Avoid vision cones and cameras")
-    _draw_text(heading, Vector2(640, 225), 42, Color("#f5d58b"), true)
-    _draw_text(sub, Vector2(640, 275), 20, Color("#d2ded8"), true)
-    if state == "paused":
-        _draw_button(BTN_PRIMARY, _tr("متابعة اللعب", "RESUME"), Color("#39786c"))
-        _draw_button(BTN_SECONDARY, _tr("القائمة الرئيسية", "MAIN MENU"), Color("#59636a"))
-    elif state == "won":
-        for i in range(3):
-            _draw_star(Vector2(550 + i * 90, 370), 40.0, i < stars_earned)
-        _draw_text(_tr("أعلى كشف: %d%%" % int(max_detection * 100.0),
-            "PEAK DETECTION: %d%%" % int(max_detection * 100.0)),
-            Vector2(640, 455), 18, Color("#91aaa0"), true)
-        _draw_button(BTN_OVERLAY, _tr("البيت التالي", "NEXT HOUSE"), Color("#b17a3d"))
-    else:
-        _draw_button(BTN_OVERLAY, _tr("إعادة المحاولة", "TRY AGAIN"), Color("#a34f45"))
-
-func _draw_actor_screen(tex_name: String, pos: Vector2, scale_factor: float) -> void:
-    var t: Texture2D = tex.get(tex_name, null)
-    if t:
-        var size := Vector2(58, 76) * scale_factor
-        draw_circle(pos + Vector2(0, size.y * 0.42), size.x * 0.42, Color(0, 0, 0, 0.35))
-        draw_set_transform(pos, -PI / 2.0, Vector2.ONE)
-        draw_texture_rect(t, Rect2(-size.x / 2.0, -size.y / 2.0, size.x, size.y), false)
-        draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-
-func _draw_button(r: Rect2, label: String, color: Color) -> void:
-    draw_rect(Rect2(r.position + Vector2(0, 7), r.size), Color(0, 0, 0, 0.35), true, 18.0)
-    draw_rect(r, color, true, 18.0)
-    draw_rect(r.grow(-3), color.lightened(0.15), false, 2.0)
-    _draw_text(label, r.get_center() + Vector2(0, 9), 27, Color("#fff8e8"), true)
-
-func _draw_text(value: String, pos: Vector2, size: int, color: Color, centered := true) -> void:
-    var font := ThemeDB.fallback_font
-    var width := 900.0
-    var x := pos.x - width * 0.5 if centered else pos.x
-    draw_string(font, Vector2(x, pos.y), value,
-        HORIZONTAL_ALIGNMENT_CENTER if centered else HORIZONTAL_ALIGNMENT_LEFT,
-        width, size, color)
+func total_stars() -> int:
+	var s := 0
+	for i in range(1, 21):
+		s += int(best_stars.get(i, 0))
+	return s

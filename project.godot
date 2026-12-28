@@ -3,7 +3,7 @@ config_version=5
 
 [application]
 config/name="Smart Thief"
-config/description="A landscape house-burglary stealth game"
+config/description="A realistic 3D house-burglary stealth game"
 run/main_scene="res://scenes/main.tscn"
 
 [display]
