@@ -113,7 +113,9 @@ jobs:
             الحد الأدنى: Android 7.0 (API 24).
             تم فصل المعماريات لتقليل الحجم: smart-thief-arm64.apk لأجهزة ARM64 و smart-thief-armv7.apk لأجهزة ARMv7 (32-bit).
             هذه نسخة اختبار وليست إصداراً نهائياً للتوزيع.
-          files: build/smart-thief-arm64.apk\n            build/smart-thief-armv7.apk
+          files: |
+            build/smart-thief-arm64.apk
+            build/smart-thief-armv7.apk
           make_latest: false
           fail_on_unmatched_files: true
           overwrite_files: true
