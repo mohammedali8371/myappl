@@ -106,8 +106,8 @@ jobs:
       - name: Publish final public release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.0-test
-          name: Smart Thief v1.2.0 - Test Signed (ARM64 + ARMv7)
+          tag_name: v2.0.0-test
+          name: Smart Thief v2.0.0 - Test Signed (ARM64 + ARMv7)
           body: |
             الإصدار v1.2.0 من لعبة Smart Thief — نسخة اختبار Android موقّعة بمفتاح تجريبي مؤقت. لا تستخدم كتحديث للنسخ السابقة.
             الحد الأدنى: Android 7.0 (API 24).

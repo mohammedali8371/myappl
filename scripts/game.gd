@@ -1,85 +1,111 @@
 extends Node2D
 
-# Smart Thief v1.2.0 — lightweight 2D stealth game.
-# All scenery is drawn procedurally to keep the APK asset-light.
-const W := 720.0
-const H := 1280.0
-const PLAYER_SPEED := 270.0
-const GUARD_BASE_SPEED := 72.0
+# Smart Thief v2.0.0 — landscape house-burglary stealth game.
+# Art: Kenney CC0 packs (Top-down Shooter, Roguelike Modern City, Racing).
+# See ASSETS-LICENSES.md. Logic and UI are drawn in code over real sprites.
+const W := 1280.0
+const H := 720.0
+const PLAYER_SPEED := 285.0
 const SAVE_PATH := "user://smart_thief_save.cfg"
-const EXIT_POS := Vector2(360, 176)
-const START_POS := Vector2(360, 1060)
 const HIDE_DURATION := 2.5
 const HIDE_COOLDOWN := 6.0
 const VISION_HALF_ANGLE := 0.62
-const TOUCH_CATCH_DIST := 28.0
+const TOUCH_CATCH_DIST := 30.0
+const SEARCH_TIME := 1.6
 
-# Single source of truth for every drawn button and its touch area,
-# so what the player sees is exactly what responds to taps.
-const BTN_PRIMARY := Rect2(118, 690, 484, 112)
-const BTN_SECONDARY := Rect2(118, 830, 484, 96)
-const BTN_LANGUAGE := Rect2(118, 962, 484, 64)
-const BTN_OVERLAY := Rect2(118, 750, 484, 112)
-const BTN_HIDE := Rect2(36, 1170, 190, 76)
-const PAUSE_CENTER := Vector2(640, 58)
-const PAUSE_RADIUS := 29.0
+const BTN_PRIMARY := Rect2(440, 418, 400, 86)
+const BTN_SECONDARY := Rect2(440, 518, 400, 74)
+const BTN_LANGUAGE := Rect2(490, 606, 300, 50)
+const BTN_OVERLAY := Rect2(440, 520, 400, 86)
+const PAUSE_CENTER := Vector2(1226, 36)
+const PAUSE_RADIUS := 27.0
+const INTERACT_CENTER := Vector2(1172, 592)
+const INTERACT_RADIUS := 58.0
+const HIDE_CENTER := Vector2(1028, 622)
+const HIDE_RADIUS := 48.0
 
-var player := START_POS
-var target := START_POS
-var guards: Array[Vector2] = []
-var guard_origins: Array[Vector2] = []
-var guard_dirs: Array[Vector2] = []
-var guard_spans: Array[float] = []
-var guard_phases: Array[float] = []
-var guard_seeing: Array[bool] = []
-var coins: Array[Vector2] = []
-var buildings: Array[Rect2] = []
-var obstacles: Array[Rect2] = []
-var particles: Array[Dictionary] = []
-var collected := 0
-var level := 1
-var best_level := 1
-var total_coins := 5
-var state := "menu"
-var language := "ar"
-var hide_timer := 0.0
-var hide_cooldown := 0.0
-var detection := 0.0
-var elapsed := 0.0
-var toast := ""
-var toast_time := 0.0
-var pulse := 0.0
-var facing := Vector2.DOWN
+const STREET_SIZE := Vector2(1680, 940)
+const HOUSE_SIZE := Vector2(1560, 920)
+const HOUSE_DOOR := Vector2(840, 548)      # street side
+const HOUSE_ENTRY := Vector2(780, 812)     # inside, by the front door
+const VAN_POS := Vector2(210, 790)
+
+var tex := {}
+var player := Vector2(300, 790)
+var facing := Vector2.RIGHT
 var walk_phase := 0.0
 var walking := false
-var key_required := false
-var has_key := false
-var key_pos := Vector2.ZERO
-var stars_earned := 0
+var zone := "street"
+var guards: Array = []
+var furniture: Array = []
+var loot: Array = []
+var walls_street: Array = []
+var walls_house: Array = []
+var doors: Array = []
+var particles: Array = []
+var level := 1
+var best_level := 1
 var best_stars: Dictionary = {}
-var best_times: Dictionary = {}
-var locked_toast_cooldown := 0.0
+var state := "menu"
+var language := "ar"
+var elapsed := 0.0
+var pulse := 0.0
+var detection := 0.0
+var max_detection := 0.0
+var hide_timer := 0.0
+var hide_cooldown := 0.0
+var in_wardrobe := false
+var loot_value := 0
+var loot_count := 0
+var quota := 300
+var toast := ""
+var toast_time := 0.0
+var stars_earned := 0
+var search_target = null
+var search_progress := 0.0
+var joy_active := false
+var joy_base := Vector2.ZERO
+var joy_vec := Vector2.ZERO
+var cam_offset := Vector2.ZERO
+var fade := 0.0
+var pending_zone := ""
+var camera_angle := 0.0
+var house_name_ar := ""
+var house_name_en := ""
 
 func _ready() -> void:
+    _load_textures()
     _load_progress()
     _setup_level()
     state = "menu"
     set_process(true)
     set_process_input(true)
 
+func _load_textures() -> void:
+    var names := ["player", "player_hold", "guard", "guard_hold", "resident", "resident2"]
+    for n in names:
+        tex[n] = load("res://assets/chars/%s.png" % n)
+    for c in ["red", "blue", "green", "yellow"]:
+        tex["car_" + c] = load("res://assets/cars/car_%s.png" % c)
+    tex["city"] = load("res://assets/city.png")
+    var dir := DirAccess.open("res://assets/tiles")
+    if dir:
+        for f in dir.get_files():
+            if f.ends_with(".png"):
+                tex[f.trim_suffix(".png")] = load("res://assets/tiles/" + f)
+
+func _tile(n: int) -> Texture2D:
+    return tex.get("tile_%02d" % n, null)
+
 func _load_progress() -> void:
     var cfg := ConfigFile.new()
     if cfg.load(SAVE_PATH) == OK:
         best_level = clampi(int(cfg.get_value("progress", "best_level", 1)), 1, 20)
         language = str(cfg.get_value("settings", "language", "ar"))
-        # v1.2.0 additions; older saves simply have no stars/times sections.
         for lv in range(1, 21):
             var s := int(cfg.get_value("stars", "level_%d" % lv, 0))
             if s > 0:
                 best_stars[lv] = clampi(s, 1, 3)
-            var t := float(cfg.get_value("times", "level_%d" % lv, 0.0))
-            if t > 0.0:
-                best_times[lv] = t
 
 func _save_progress() -> void:
     var cfg := ConfigFile.new()
@@ -87,171 +113,164 @@ func _save_progress() -> void:
     cfg.set_value("settings", "language", language)
     for lv in best_stars.keys():
         cfg.set_value("stars", "level_%d" % int(lv), int(best_stars[lv]))
-    for lv in best_times.keys():
-        cfg.set_value("times", "level_%d" % int(lv), float(best_times[lv]))
     cfg.save(SAVE_PATH)
 
-func _point_clear(p: Vector2, margin: float) -> bool:
-    for b in buildings:
-        if b.grow(margin).has_point(p):
-            return false
-    for o in obstacles:
-        if o.grow(margin).has_point(p):
-            return false
-    return p.x > 70.0 and p.x < 650.0 and p.y > 165.0 and p.y < 1125.0
+func _tr(ar: String, en: String) -> String:
+    return ar if language == "ar" else en
 
+# ---------------------------------------------------------------- setup
 func _setup_level() -> void:
-    player = START_POS
-    target = player
-    collected = 0
+    zone = "street"
+    player = Vector2(320, 790)
+    facing = Vector2.RIGHT
     elapsed = 0.0
+    detection = 0.0
+    max_detection = 0.0
     hide_timer = 0.0
     hide_cooldown = 0.0
-    detection = 0.0
-    stars_earned = 0
-    has_key = false
-    key_required = level % 3 == 0
+    in_wardrobe = false
+    loot_value = 0
+    loot_count = 0
+    quota = 250 + level * 60
+    search_target = null
+    search_progress = 0.0
+    fade = 0.0
+    pending_zone = ""
     particles.clear()
-    total_coins = 4 + mini(int((level - 1) / 4), 3)
-
-    # Deterministic per-level layout: buildings shift/resize by formula,
-    # so every level differs yet stays reproducible and playable.
-    var base_buildings := [
-        Rect2(92, 260, 190, 154), Rect2(438, 248, 190, 172),
-        Rect2(92, 820, 190, 164), Rect2(438, 812, 190, 172),
-        Rect2(296, 492, 128, 104), Rect2(296, 690, 128, 104)
-    ]
-    buildings.clear()
-    for i in range(base_buildings.size()):
-        var r: Rect2 = base_buildings[i]
-        var dx := float(((level * 17 + i * 29) % 29) - 14)
-        var dy := float(((level * 11 + i * 19) % 25) - 12)
-        var dw := float(((level + i * 7) % 17) - 8)
-        var dh := float(((level * 3 + i * 5) % 13) - 6)
-        buildings.append(Rect2(r.position + Vector2(dx, dy), r.size + Vector2(dw, dh)))
-
-    var shift := float(((level * 13) % 41) - 20)
-    var shift2 := float(((level * 7) % 31) - 15)
-    obstacles = [
-        Rect2(95 + shift, 610, 82, 39), Rect2(543 - shift, 610, 82, 39),
-        Rect2(314 + shift2, 1000, 92, 40),
-        Rect2(278, 606, 42, 42), Rect2(400, 606, 42, 42)
-    ]
-
-    # Coins: rotated candidate order with deterministic offsets, filtered so
-    # no coin can ever spawn inside a building/obstacle or on start/exit.
-    coins.clear()
-    var candidates := [
-        Vector2(360, 220), Vector2(190, 470), Vector2(530, 470),
-        Vector2(190, 730), Vector2(530, 730), Vector2(360, 900),
-        Vector2(360, 610), Vector2(120, 455), Vector2(600, 455),
-        Vector2(120, 985), Vector2(600, 985), Vector2(360, 455),
-        Vector2(190, 610), Vector2(530, 610), Vector2(360, 760)
-    ]
-    for pass_i in range(2):
-        var margin := 24.0 if pass_i == 0 else 16.0
-        var min_gap := 85.0 if pass_i == 0 else 58.0
-        var start_i := (level * 3) % candidates.size()
-        for k in range(candidates.size()):
-            if coins.size() >= total_coins:
-                break
-            var i := (start_i + k) % candidates.size()
-            var c: Vector2 = candidates[i]
-            var p := Vector2(
-                clampf(c.x + float(((level * 29 + i * 17) % 61) - 30), 100.0, 620.0),
-                clampf(c.y + float(((level * 13 + i * 23) % 41) - 20), 205.0, 1080.0))
-            if not _point_clear(p, margin):
-                continue
-            if p.distance_to(EXIT_POS) < 80.0 or p.distance_to(START_POS) < 80.0:
-                continue
-            var too_close := false
-            for other in coins:
-                if p.distance_to(other) < min_gap:
-                    too_close = true
-                    break
-            if not too_close:
-                coins.append(p)
-        if coins.size() >= total_coins:
-            break
-
-    # Key (every third level): same clearance rules, away from coins.
-    key_pos = Vector2.ZERO
-    if key_required:
-        var key_candidates := [
-            Vector2(360, 455), Vector2(120, 610), Vector2(600, 610),
-            Vector2(190, 220), Vector2(530, 220), Vector2(360, 985),
-            Vector2(120, 875), Vector2(600, 875), Vector2(190, 470),
-            Vector2(530, 730), Vector2(360, 640)
-        ]
-        for pass_i in range(2):
-            var margin := 24.0 if pass_i == 0 else 14.0
-            var min_gap := 75.0 if pass_i == 0 else 45.0
-            var start_i := level % key_candidates.size()
-            for k in range(key_candidates.size()):
-                var i := (start_i + k) % key_candidates.size()
-                var c: Vector2 = key_candidates[i]
-                var p := c + Vector2(
-                    float(((level * 19 + i * 11) % 41) - 20),
-                    float(((level * 7 + i * 13) % 31) - 15))
-                if not _point_clear(p, margin):
-                    continue
-                var too_close := false
-                for coin in coins:
-                    if p.distance_to(coin) < min_gap:
-                        too_close = true
-                        break
-                if not too_close:
-                    key_pos = p
-                    break
-            if key_pos != Vector2.ZERO:
-                break
-        if key_pos == Vector2.ZERO:
-            key_required = false
-
-    # Guards patrol safe corridors; origin/span vary deterministically.
-    guards.clear()
-    guard_origins.clear()
-    guard_dirs.clear()
-    guard_spans.clear()
-    guard_phases.clear()
-    guard_seeing.clear()
-    var guard_count := mini(1 + int((level - 1) / 3), 5)
-    var patrols := [
-        Vector3(360, 455, 150), Vector3(360, 640, 150),
-        Vector3(360, 875, 35), Vector3(190, 640, 70), Vector3(530, 640, 70)
-    ]
-    for i in range(guard_count):
-        var patrol: Vector3 = patrols[i]
-        var origin := Vector2(
-            patrol.x + float(((level * 5 + i * 9) % 11) - 5),
-            patrol.y + float(((level + i) % 3) - 1) * 8.0)
-        var span := patrol.z - 10.0 + float((level + i) % 3) * 10.0
-        guards.append(origin)
-        guard_origins.append(origin)
-        guard_dirs.append(Vector2.RIGHT if i % 2 == 0 else Vector2.LEFT)
-        guard_spans.append(span)
-        guard_phases.append(float(i) * 1.7)
-        guard_seeing.append(false)
-    state = "playing"
     toast = ""
     toast_time = 0.0
+    var houses := [
+        ["بيت الحديقة", "Garden House"], ["فيلا النخيل", "Palm Villa"],
+        ["بيت التاجر", "Merchant House"], ["قصر الضاحية", "Suburb Mansion"]]
+    var h: Array = houses[(level - 1) % houses.size()]
+    house_name_ar = h[0]
+    house_name_en = h[1]
+    _build_street()
+    _build_house()
+    _build_loot_and_guards()
+    state = "playing"
+
+func _build_street() -> void:
+    walls_street = [
+        Rect2(470, 120, 740, 420),          # the house block
+        Rect2(60, 120, 300, 300),           # neighbour house
+        Rect2(1320, 120, 300, 300),         # neighbour house
+        Rect2(120, 740, 190, 95),           # escape van body
+        Rect2(1180, 700, 150, 80),          # parked car
+    ]
+
+func _furn(r: Rect2, tiles: Array, search_value: int, label_ar: String, label_en: String, solid := true) -> void:
+    furniture.append({"r": r, "tiles": tiles, "search": search_value,
+        "searched": false, "label_ar": label_ar, "label_en": label_en, "solid": solid})
+
+func _build_house() -> void:
+    furniture.clear()
+    doors.clear()
+    # Outer walls (thickness 22) with a front-door gap at the bottom centre.
+    walls_house = [
+        Rect2(60, 60, 1440, 22),                       # top
+        Rect2(60, 60, 22, 800),                        # left
+        Rect2(1478, 60, 22, 800),                      # right
+        Rect2(60, 838, 660, 22),                       # bottom left of door
+        Rect2(840, 838, 660, 22),                      # bottom right of door
+        # Kitchen (top-left) partition with door gap
+        Rect2(560, 60, 20, 250), Rect2(560, 390, 20, 90),
+        Rect2(60, 470, 330, 20), Rect2(470, 470, 110, 20),
+        # Bedroom (top-right) partition with door gap
+        Rect2(980, 60, 20, 240), Rect2(980, 380, 20, 100),
+        Rect2(980, 470, 220, 20), Rect2(1280, 470, 220, 20),
+        # Bathroom (bottom-right) partition with door gap
+        Rect2(1180, 560, 20, 130), Rect2(1180, 770, 20, 90),
+        Rect2(1180, 550, 320, 20),
+    ]
+    doors = [
+        {"pos": Vector2(570, 350), "vertical": true, "open": 0.0},
+        {"pos": Vector2(430, 480), "vertical": false, "open": 0.0},
+        {"pos": Vector2(990, 340), "vertical": true, "open": 0.0},
+        {"pos": Vector2(1240, 480), "vertical": false, "open": 0.0},
+        {"pos": Vector2(1190, 730), "vertical": true, "open": 0.0},
+    ]
+    var sofa := [420, 421, 422] if level % 2 == 1 else [474, 475, 476]
+    # Living room (bottom-left / centre)
+    _furn(Rect2(150, 640, 192, 64), sofa, 0, "كنبة", "Sofa")
+    _furn(Rect2(374, 640, 64, 64), [423], 0, "كرسي", "Armchair")
+    _furn(Rect2(190, 730, 128, 56), [480, 481], 60, "طاولة قهوة", "Coffee table")
+    _furn(Rect2(150, 540, 192, 44), [501, 502, 503], 0, "وحدة تلفاز", "TV unit")
+    _furn(Rect2(215, 505, 64, 36), [532], 0, "تلفاز", "TV", false)
+    _furn(Rect2(470, 545, 120, 90), [451, 452], 90, "طاولة طعام", "Dining table")
+    _furn(Rect2(650, 560, 90, 120), [535, 536], 140, "خزانة عرض", "Display cabinet")
+    # Kitchen (top-left)
+    _furn(Rect2(100, 100, 256, 64), [294, 295, 296, 297], 0, "مطبخ", "Kitchen counter")
+    _furn(Rect2(100, 180, 64, 90), [406, 407], 70, "ثلاجة", "Fridge")
+    _furn(Rect2(300, 260, 128, 80), [453, 454], 80, "طاولة مطبخ", "Kitchen table")
+    _furn(Rect2(450, 110, 80, 110), [535, 537], 110, "خزانة مؤن", "Pantry")
+    # Bedroom (top-right)
+    _furn(Rect2(1060, 110, 192, 110), [346, 347, 348], 0, "سرير", "Bed")
+    _furn(Rect2(1300, 100, 150, 80), [480, 482], 200, "خزانة ملابس", "Wardrobe")
+    _furn(Rect2(1310, 300, 130, 70), [451, 452], 160, "مكتب", "Desk")
+    _furn(Rect2(1040, 320, 90, 90), [528, 529], 90, "أدراج", "Drawers")
+    # Bathroom (bottom-right)
+    _furn(Rect2(1330, 590, 140, 70), [406, 408], 0, "حوض استحمام", "Bathtub")
+    _furn(Rect2(1230, 600, 64, 64), [214], 50, "خزانة حمام", "Bath cabinet")
+    # Hallway
+    _furn(Rect2(700, 250, 160, 60), [480, 481], 120, "طاولة مدخل", "Hall table")
+    _furn(Rect2(880, 600, 110, 110), [535, 536], 0, "خزانة اختباء", "Hide wardrobe")
+
+func _loot_item(pos: Vector2, kind: String, value: int, z: String) -> void:
+    loot.append({"pos": pos, "kind": kind, "value": value, "zone": z, "taken": false})
+
+func _build_loot_and_guards() -> void:
+    loot.clear()
+    guards.clear()
+    # Visible loot inside the house
+    _loot_item(Vector2(255, 610), "cash", 120, "house")
+    _loot_item(Vector2(530, 600), "jewel", 180, "house")
+    _loot_item(Vector2(1375, 345), "laptop", 220, "house")
+    _loot_item(Vector2(1150, 200), "cash", 100, "house")
+    _loot_item(Vector2(360, 300), "jewel", 150, "house")
+    _loot_item(Vector2(780, 300), "cash", 130, "house")
+    if level >= 2:
+        _loot_item(Vector2(1400, 760), "jewel", 200, "house")
+        _loot_item(Vector2(180, 790), "laptop", 180, "house")
+    # Guards / residents
+    guards.append({"pos": Vector2(780, 420), "zone": "house", "tex": "resident",
+        "wp": [Vector2(780, 420), Vector2(780, 700), Vector2(420, 700), Vector2(420, 560)],
+        "i": 0, "dir": Vector2.DOWN, "seeing": false, "phase": 0.0, "speed": 95.0 + level * 4.0})
+    if level >= 2:
+        guards.append({"pos": Vector2(1240, 250), "zone": "house", "tex": "guard",
+            "wp": [Vector2(1240, 250), Vector2(1080, 400), Vector2(1240, 400)],
+            "i": 0, "dir": Vector2.LEFT, "seeing": false, "phase": 2.0, "speed": 105.0 + level * 4.0})
+    if level >= 3:
+        guards.append({"pos": Vector2(300, 420), "zone": "house", "tex": "resident2",
+            "wp": [Vector2(300, 420), Vector2(300, 220), Vector2(460, 220)],
+            "i": 0, "dir": Vector2.UP, "seeing": false, "phase": 4.0, "speed": 100.0 + level * 4.0})
+    # Street patrol
+    guards.append({"pos": Vector2(1250, 640), "zone": "street", "tex": "guard",
+        "wp": [Vector2(1250, 640), Vector2(450, 640)],
+        "i": 0, "dir": Vector2.LEFT, "seeing": false, "phase": 1.0, "speed": 110.0 + level * 5.0})
+
+func _walls() -> Array:
+    return walls_house if zone == "house" else walls_street
+
+func _world_size() -> Vector2:
+    return HOUSE_SIZE if zone == "house" else STREET_SIZE
 
 func _par_time() -> float:
-    return 40.0 + float(level) * 3.0 + float(total_coins) * 4.0
+    return 110.0 + float(level) * 15.0
 
-func _stars_for_time(t: float) -> int:
-    if t <= _par_time():
-        return 3
-    if t <= _par_time() * 1.7:
-        return 2
-    return 1
-
+# ---------------------------------------------------------------- logic
 func _process(delta: float) -> void:
     pulse += delta
-    if toast_time > 0.0:
-        toast_time = maxf(0.0, toast_time - delta)
-    locked_toast_cooldown = maxf(0.0, locked_toast_cooldown - delta)
+    toast_time = maxf(0.0, toast_time - delta)
     _update_particles(delta)
+    camera_angle = sin(pulse * 0.55) * 0.9
+    if fade > 0.0:
+        fade = maxf(0.0, fade - delta * 2.2)
+        if pending_zone != "" and fade < 0.55:
+            zone = pending_zone
+            pending_zone = ""
+            player = HOUSE_ENTRY if zone == "house" else HOUSE_DOOR + Vector2(0, 70)
+            facing = Vector2.UP if zone == "house" else Vector2.DOWN
     if state == "playing":
         elapsed += delta
         hide_timer = maxf(0.0, hide_timer - delta)
@@ -259,108 +278,146 @@ func _process(delta: float) -> void:
             hide_cooldown = maxf(0.0, hide_cooldown - delta)
         _move_player(delta)
         _move_guards(delta)
+        _update_doors(delta)
         _update_detection(delta)
         if state == "playing":
-            _collect_items()
-            _check_exit()
+            _update_search(delta)
+            _collect_loot()
+            _check_escape()
+    _update_camera()
     queue_redraw()
 
-func _check_exit() -> void:
-    if player.distance_to(EXIT_POS) >= 54.0:
-        return
-    if collected < total_coins:
-        return
-    if key_required and not has_key:
-        if locked_toast_cooldown <= 0.0:
-            toast = _tr("المخرج مقفل! اجلب المفتاح أولاً", "Exit locked! Get the key first")
-            toast_time = 1.6
-            locked_toast_cooldown = 2.5
-        return
-    state = "won"
-    stars_earned = _stars_for_time(elapsed)
-    best_level = maxi(best_level, mini(level + 1, 20))
-    if stars_earned > int(best_stars.get(level, 0)):
-        best_stars[level] = stars_earned
-    if not best_times.has(level) or elapsed < float(best_times[level]):
-        best_times[level] = elapsed
-    _spawn_particles(EXIT_POS, Color("#ffd15c"), 26)
-    _save_progress()
+func _update_camera() -> void:
+    var ws := _world_size()
+    var target := player - Vector2(W, H) * 0.5
+    cam_offset = Vector2(
+        clampf(target.x, 0.0, maxf(0.0, ws.x - W)),
+        clampf(target.y, 0.0, maxf(0.0, ws.y - H)))
+
+func _input_vector() -> Vector2:
+    var v := joy_vec
+    if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+        v.x -= 1.0
+    if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+        v.x += 1.0
+    if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+        v.y -= 1.0
+    if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+        v.y += 1.0
+    return v.limit_length(1.0)
 
 func _move_player(delta: float) -> void:
-    var offset := target - player
-    walking = offset.length() > 5.0
+    var v := _input_vector()
+    walking = v.length() > 0.12 and not in_wardrobe
+    if in_wardrobe:
+        if v.length() > 0.4:
+            in_wardrobe = false
+            toast = _tr("خرجت من الخزانة", "You left the wardrobe")
+            toast_time = 1.0
+        return
     if not walking:
         return
-    facing = offset.normalized()
-    walk_phase += delta * 11.0
-    var step := offset.normalized() * PLAYER_SPEED * delta
-    if step.length() > offset.length():
-        step = offset
-    var next_x := player + Vector2(step.x, 0)
-    if not _blocked(next_x):
-        player.x = next_x.x
-    var next_y := player + Vector2(0, step.y)
-    if not _blocked(next_y):
-        player.y = next_y.y
+    facing = v.normalized()
+    walk_phase += delta * 12.0
+    search_target = null
+    search_progress = 0.0
+    var step := v * PLAYER_SPEED * delta
+    var nx := player + Vector2(step.x, 0)
+    if not _blocked(nx):
+        player.x = nx.x
+    var ny := player + Vector2(0, step.y)
+    if not _blocked(ny):
+        player.y = ny.y
 
-func _blocked(point: Vector2) -> bool:
-    var body := Rect2(point - Vector2(17, 17), Vector2(34, 34))
-    for b in buildings:
-        if body.intersects(b.grow(-5)):
+func _blocked(p: Vector2) -> bool:
+    var body := Rect2(p - Vector2(16, 14), Vector2(32, 28))
+    for w in _walls():
+        if body.intersects((w as Rect2).grow(-3)):
             return true
-    for obstacle in obstacles:
-        if body.intersects(obstacle.grow(-3)):
-            return true
-    return point.x < 62 or point.x > 658 or point.y < 150 or point.y > 1138
+    if zone == "house":
+        for f in furniture:
+            if f["solid"] and body.intersects((f["r"] as Rect2).grow(-4)):
+                return true
+    var ws := _world_size()
+    return p.x < 30 or p.x > ws.x - 30 or p.y < 30 or p.y > ws.y - 30
 
 func _move_guards(delta: float) -> void:
-    for i in range(guards.size()):
-        var g: Vector2 = guards[i]
-        var speed := GUARD_BASE_SPEED + float(level) * 3.0
-        g.x += guard_dirs[i].x * speed * delta
-        guard_phases[i] += delta * speed * 0.11
-        if absf(g.x - guard_origins[i].x) > guard_spans[i]:
-            guard_dirs[i] = -guard_dirs[i]
-            g.x = guard_origins[i].x + signf(g.x - guard_origins[i].x) * guard_spans[i]
-        guards[i] = g
+    for g in guards:
+        if g["zone"] != zone:
+            g["seeing"] = false
+            continue
+        var wp: Array = g["wp"]
+        var dest: Vector2 = wp[int(g["i"]) % wp.size()]
+        var pos: Vector2 = g["pos"]
+        var to := dest - pos
+        if to.length() < 8.0:
+            g["i"] = (int(g["i"]) + 1) % wp.size()
+        else:
+            var dir := to.normalized()
+            g["dir"] = dir
+            g["pos"] = pos + dir * float(g["speed"]) * delta
+            g["phase"] = float(g["phase"]) + delta * 10.0
+
+func _update_doors(delta: float) -> void:
+    if zone != "house":
+        return
+    for d in doors:
+        var near := player.distance_to(d["pos"]) < 95.0
+        var target_open := 1.0 if near else 0.0
+        d["open"] = move_toward(float(d["open"]), target_open, delta * 3.0)
 
 func _line_of_sight(a: Vector2, b: Vector2) -> bool:
-    var steps := int(a.distance_to(b) / 18.0)
-    for s in range(1, steps):
+    var steps := int(a.distance_to(b) / 16.0)
+    for s in range(1, maxi(steps, 1)):
         var p := a.lerp(b, float(s) / float(maxi(steps, 1)))
-        for building in buildings:
-            if building.grow(-4).has_point(p):
+        for w in _walls():
+            if (w as Rect2).grow(-2).has_point(p):
                 return false
+        if zone == "house":
+            for f in furniture:
+                if f["solid"] and (f["r"] as Rect2).grow(-6).has_point(p):
+                    return false
     return true
+
+func _hidden() -> bool:
+    return hide_timer > 0.0 or in_wardrobe
 
 func _update_detection(delta: float) -> void:
     var seen := false
-    var fastest_rate := 0.0
-    var vision_range := minf(190.0 + float(level) * 2.0, 232.0)
-    for i in range(guards.size()):
-        var g: Vector2 = guards[i]
-        var dist := g.distance_to(player)
-        guard_seeing[i] = false
-        if dist < TOUCH_CATCH_DIST:
+    var fastest := 0.0
+    var vision := 250.0
+    for g in guards:
+        g["seeing"] = false
+        if g["zone"] != zone:
+            continue
+        var pos: Vector2 = g["pos"]
+        var dist := pos.distance_to(player)
+        if dist < TOUCH_CATCH_DIST and not in_wardrobe:
             _caught()
             return
-        if hide_timer > 0.0 or dist > vision_range:
+        if _hidden() or dist > vision:
             continue
-        var to_player := (player - g).normalized()
-        var in_cone := guard_dirs[i].dot(to_player) > cos(VISION_HALF_ANGLE)
-        var close_by := dist < 72.0
-        if (in_cone or close_by) and _line_of_sight(g, player):
-            guard_seeing[i] = true
+        var to_player := (player - pos).normalized()
+        var in_cone := (g["dir"] as Vector2).dot(to_player) > cos(VISION_HALF_ANGLE)
+        if (in_cone or dist < 72.0) and _line_of_sight(pos, player):
+            g["seeing"] = true
             seen = true
-            var closeness := 1.0 - clampf(dist / vision_range, 0.0, 1.0)
-            var rate := lerpf(0.5, 1.5, closeness)
-            if close_by:
-                rate = maxf(rate, 1.15)
-            fastest_rate = maxf(fastest_rate, rate)
+            var rate := lerpf(0.45, 1.45, 1.0 - clampf(dist / vision, 0.0, 1.0))
+            fastest = maxf(fastest, rate)
+    # Street security camera on the house corner
+    if zone == "street" and not _hidden():
+        var cam_pos := Vector2(1210, 545)
+        var dist := cam_pos.distance_to(player)
+        var cam_dir := Vector2(sin(camera_angle), cos(camera_angle)).normalized()
+        if dist < 270.0 and cam_dir.dot((player - cam_pos).normalized()) > cos(0.5) \
+                and _line_of_sight(cam_pos, player):
+            seen = true
+            fastest = maxf(fastest, 0.8)
     if seen:
-        detection = minf(1.0, detection + fastest_rate * delta)
+        detection = minf(1.0, detection + fastest * delta)
     else:
-        detection = maxf(0.0, detection - 0.35 * delta)
+        detection = maxf(0.0, detection - 0.32 * delta)
+    max_detection = maxf(max_detection, detection)
     if detection >= 1.0:
         _caught()
 
@@ -370,30 +427,113 @@ func _caught() -> void:
     toast = _tr("تم كشفك! حاول مرة أخرى", "Caught! Try again")
     toast_time = 1.6
 
-func _collect_items() -> void:
-    for i in range(coins.size() - 1, -1, -1):
-        if coins[i].distance_to(player) < 30.0:
-            _spawn_particles(coins[i], Color("#ffd15c"), 14)
-            coins.remove_at(i)
-            collected += 1
-            toast = _tr("رائع! حصلت على قطعة نقدية", "Nice! Coin collected")
-            toast_time = 1.2
-    if key_required and not has_key and key_pos.distance_to(player) < 34.0:
-        has_key = true
-        _spawn_particles(key_pos, Color("#ffe8a5"), 20)
-        toast = _tr("وجدت المفتاح! توجه إلى المخرج", "Key found! Head to the exit")
+func _collect_loot() -> void:
+    if zone != "house":
+        return
+    for item in loot:
+        if item["taken"] or item["zone"] != zone:
+            continue
+        if (item["pos"] as Vector2).distance_to(player) < 42.0:
+            item["taken"] = true
+            loot_value += int(item["value"])
+            loot_count += 1
+            _spawn_particles(item["pos"], Color("#ffd15c"), 16)
+            toast = _tr("غنيمة +%d$  (المجموع %d$)" % [int(item["value"]), loot_value],
+                "Loot +$%d  (total $%d)" % [int(item["value"]), loot_value])
+            toast_time = 1.5
+
+func _nearest_searchable():
+    if zone != "house":
+        return null
+    var best = null
+    var best_d := 95.0
+    for f in furniture:
+        if int(f["search"]) > 0 and not f["searched"]:
+            var c := (f["r"] as Rect2).get_center()
+            var d := c.distance_to(player)
+            if d < best_d:
+                best_d = d
+                best = f
+    return best
+
+func _update_search(delta: float) -> void:
+    if search_target == null:
+        return
+    search_progress += delta / SEARCH_TIME
+    if search_progress >= 1.0:
+        var f = search_target
+        f["searched"] = true
+        loot_value += int(f["search"])
+        loot_count += 1
+        _spawn_particles((f["r"] as Rect2).get_center(), Color("#ffe8a5"), 20)
+        toast = _tr("وجدت في %s: +%d$" % [f["label_ar"], int(f["search"])],
+            "Found in %s: +$%d" % [f["label_en"], int(f["search"])])
         toast_time = 1.8
+        search_target = null
+        search_progress = 0.0
+
+func _check_escape() -> void:
+    if zone != "street":
+        return
+    if player.distance_to(VAN_POS + Vector2(120, 20)) < 95.0:
+        if loot_value >= quota:
+            state = "won"
+            stars_earned = 1
+            if loot_value >= int(quota * 1.5):
+                stars_earned += 1
+            if elapsed <= _par_time() and max_detection < 0.65:
+                stars_earned += 1
+            stars_earned = clampi(stars_earned, 1, 3)
+            best_level = maxi(best_level, mini(level + 1, 20))
+            if stars_earned > int(best_stars.get(level, 0)):
+                best_stars[level] = stars_earned
+            _spawn_particles(player, Color("#ffd15c"), 30)
+            _save_progress()
+
+func _try_hide() -> void:
+    if hide_timer > 0.0 or hide_cooldown > 0.0 or in_wardrobe:
+        return
+    hide_timer = HIDE_DURATION
+    hide_cooldown = HIDE_COOLDOWN
+    toast = _tr("اختباء مؤقت", "Temporary hiding")
+    toast_time = 1.0
+
+func _interact() -> void:
+    if state != "playing" or fade > 0.0:
+        return
+    if zone == "street" and player.distance_to(HOUSE_DOOR) < 95.0:
+        pending_zone = "house"
+        fade = 1.0
+        toast = _tr("دخلت %s" % house_name_ar, "Entered %s" % house_name_en)
+        toast_time = 1.6
+        return
+    if zone == "house" and player.distance_to(HOUSE_ENTRY) < 85.0:
+        pending_zone = "street"
+        fade = 1.0
+        return
+    if zone == "house":
+        # Hide wardrobe
+        for f in furniture:
+            if f["label_en"] == "Hide wardrobe" and \
+                    (f["r"] as Rect2).get_center().distance_to(player) < 110.0:
+                in_wardrobe = not in_wardrobe
+                toast = _tr("أنت مختبئ في الخزانة" if in_wardrobe else "خرجت من الخزانة",
+                    "Hidden in the wardrobe" if in_wardrobe else "You left the wardrobe")
+                toast_time = 1.4
+                return
+        var f = _nearest_searchable()
+        if f != null:
+            search_target = f
+            search_progress = 0.0
+            toast = _tr("تفتيش %s..." % f["label_ar"], "Searching %s..." % f["label_en"])
+            toast_time = SEARCH_TIME
 
 func _spawn_particles(pos: Vector2, color: Color, count: int) -> void:
     for n in range(count):
         var angle := TAU * float(n) / float(count) + pulse
-        var speed := 55.0 + float((n * 37) % 70)
-        particles.append({
-            "pos": pos,
-            "vel": Vector2(cos(angle), sin(angle)) * speed,
-            "life": 0.65,
-            "color": color
-        })
+        particles.append({"pos": pos, "zone": zone,
+            "vel": Vector2(cos(angle), sin(angle)) * (55.0 + float((n * 37) % 80)),
+            "life": 0.7, "color": color})
 
 func _update_particles(delta: float) -> void:
     for i in range(particles.size() - 1, -1, -1):
@@ -407,21 +547,29 @@ func _update_particles(delta: float) -> void:
         p["vel"] = (p["vel"] as Vector2) * (1.0 - 2.2 * delta)
         particles[i] = p
 
-func _try_hide() -> void:
-    if hide_timer > 0.0 or hide_cooldown > 0.0:
-        return
-    hide_timer = HIDE_DURATION
-    hide_cooldown = HIDE_COOLDOWN
-    toast = _tr("اختباء مؤقت", "Temporary hiding")
-    toast_time = 1.0
-
+# ---------------------------------------------------------------- input
 func _input(event: InputEvent) -> void:
-    if event is InputEventScreenTouch and event.pressed:
-        _handle_tap(event.position)
-    elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-        _handle_tap(event.position)
+    if event is InputEventScreenTouch:
+        if event.pressed:
+            _handle_press(event.position)
+        else:
+            joy_active = false
+            joy_vec = Vector2.ZERO
+    elif event is InputEventScreenDrag:
+        if joy_active:
+            joy_vec = ((event.position - joy_base) / 70.0).limit_length(1.0)
+    elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+        if event.pressed:
+            _handle_press(event.position)
+        else:
+            joy_active = false
+            joy_vec = Vector2.ZERO
+    elif event is InputEventMouseMotion and joy_active:
+        joy_vec = ((event.position - joy_base) / 70.0).limit_length(1.0)
     elif event is InputEventKey and event.pressed and not event.echo:
-        if event.keycode == KEY_SPACE and state == "playing":
+        if event.keycode == KEY_E or event.keycode == KEY_ENTER:
+            _interact()
+        elif event.keycode == KEY_SPACE and state == "playing":
             _try_hide()
         elif event.keycode == KEY_ESCAPE:
             if state == "playing":
@@ -429,281 +577,482 @@ func _input(event: InputEvent) -> void:
             elif state == "paused":
                 state = "playing"
 
-func _handle_tap(screen_pos: Vector2) -> void:
-    var p := Vector2(screen_pos.x * W / get_viewport_rect().size.x, screen_pos.y * H / get_viewport_rect().size.y)
+func _handle_press(p: Vector2) -> void:
+    var s := Vector2(p.x * W / get_viewport_rect().size.x, p.y * H / get_viewport_rect().size.y)
     if state == "menu":
-        if BTN_PRIMARY.has_point(p):
+        if BTN_PRIMARY.has_point(s):
             level = 1
             _setup_level()
-        elif BTN_SECONDARY.has_point(p):
+        elif BTN_SECONDARY.has_point(s):
             level = clampi(best_level, 1, 20)
             _setup_level()
-        elif BTN_LANGUAGE.has_point(p):
+        elif BTN_LANGUAGE.has_point(s):
             language = "en" if language == "ar" else "ar"
             _save_progress()
-    elif state == "playing":
-        if p.distance_to(PAUSE_CENTER) <= PAUSE_RADIUS:
-            state = "paused"
-        elif BTN_HIDE.has_point(p):
-            _try_hide()
-        elif p.y > 132.0 and p.y < 1150.0:
-            target = Vector2(clampf(p.x, 70, 650), clampf(p.y, 190, 1110))
     elif state == "paused":
-        if BTN_PRIMARY.has_point(p):
+        if BTN_PRIMARY.has_point(s):
             state = "playing"
-        elif BTN_SECONDARY.has_point(p):
+        elif BTN_SECONDARY.has_point(s):
             state = "menu"
-    elif state == "won":
-        if BTN_OVERLAY.has_point(p):
-            if level < 20:
+    elif state == "won" or state == "caught":
+        if BTN_OVERLAY.has_point(s):
+            if state == "won" and level < 20:
                 level += 1
-                _setup_level()
-            else:
-                level = 1
-                _setup_level()
-                state = "menu"
-    elif state == "caught":
-        if BTN_OVERLAY.has_point(p):
             _setup_level()
+    elif state == "playing":
+        if s.distance_to(PAUSE_CENTER) <= PAUSE_RADIUS:
+            state = "paused"
+        elif s.distance_to(INTERACT_CENTER) <= INTERACT_RADIUS:
+            _interact()
+        elif s.distance_to(HIDE_CENTER) <= HIDE_RADIUS:
+            _try_hide()
+        elif s.x < W * 0.55 and s.y > 90.0:
+            joy_active = true
+            joy_base = s
+            joy_vec = Vector2.ZERO
 
-func _tr(ar: String, en: String) -> String:
-    return ar if language == "ar" else en
+# ---------------------------------------------------------------- drawing
+func _draw() -> void:
+    draw_set_transform(-cam_offset, 0.0, Vector2.ONE)
+    if zone == "street":
+        _draw_street()
+    else:
+        _draw_house()
+    _draw_cones()
+    _draw_loot()
+    _draw_actors()
+    _draw_particles()
+    # Night tint + lamp glows
+    draw_rect(Rect2(cam_offset, Vector2(W, H)), Color(0.04, 0.07, 0.18, 0.20))
+    draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+    _draw_hud()
+    if state == "playing" and detection > 0.6:
+        var a := 0.10 + 0.10 * sin(pulse * 10.0)
+        draw_rect(Rect2(0, 0, W, 10), Color(0.9, 0.2, 0.2, a))
+        draw_rect(Rect2(0, H - 10, W, 10), Color(0.9, 0.2, 0.2, a))
+        draw_rect(Rect2(0, 0, 10, H), Color(0.9, 0.2, 0.2, a))
+        draw_rect(Rect2(W - 10, 0, 10, H), Color(0.9, 0.2, 0.2, a))
+    if state != "playing":
+        _draw_overlay()
+    if fade > 0.0:
+        draw_rect(Rect2(0, 0, W, H), Color(0, 0, 0, fade))
+
+func _tex_rect(t: Texture2D, r: Rect2, modulate := Color.WHITE) -> void:
+    if t:
+        draw_texture_rect(t, r, false, modulate)
+
+func _tile_area(n: int, r: Rect2, tile := 64.0, modulate := Color.WHITE) -> void:
+    var t := _tile(n)
+    if t == null:
+        draw_rect(r, Color("#444444"))
+        return
+    var x := r.position.x
+    while x < r.end.x:
+        var y := r.position.y
+        while y < r.end.y:
+            var w := minf(tile, r.end.x - x)
+            var h := minf(tile, r.end.y - y)
+            draw_texture_rect_region(t, Rect2(x, y, w, h),
+                Rect2(0, 0, 64.0 * w / tile, 64.0 * h / tile), modulate)
+            y += tile
+        x += tile
+
+func _city_tile(col: int, row: int, r: Rect2, modulate := Color.WHITE) -> void:
+    var t: Texture2D = tex.get("city", null)
+    if t:
+        draw_texture_rect_region(t, r, Rect2(col * 17, row * 17, 16, 16), modulate)
+
+func _draw_street() -> void:
+    # Grass, sidewalk, road
+    _tile_area(1, Rect2(0, 0, STREET_SIZE.x, 660), 64, Color(0.75, 0.85, 0.75))
+    _tile_area(7, Rect2(0, 560, STREET_SIZE.x, 110), 64, Color(0.8, 0.85, 0.88))
+    draw_rect(Rect2(0, 670, STREET_SIZE.x, 270), Color("#2b2f36"))
+    for x in range(20, int(STREET_SIZE.x), 120):
+        draw_rect(Rect2(x, 798, 64, 9), Color("#e8d98a"))
+    draw_rect(Rect2(0, 670, STREET_SIZE.x, 8), Color("#cfd4d8"))
+    # Neighbour houses (roofs)
+    _draw_house_block(Rect2(60, 120, 300, 300), Color("#7a4a3a"), "")
+    _draw_house_block(Rect2(1320, 120, 300, 300), Color("#4a5a6a"), "")
+    # Target house with garden, path, lit windows, front door
+    draw_rect(Rect2(430, 90, 820, 480), Color(0, 0, 0, 0.18))
+    _draw_house_block(Rect2(470, 120, 740, 420), Color("#8a4438") if level % 2 == 1 else Color("#44586e"),
+        _tr(house_name_ar, house_name_en))
+    _tile_area(7, Rect2(790, 540, 100, 140), 50, Color(0.9, 0.9, 0.85))
+    # Door + porch light + prompt ring
+    draw_rect(Rect2(798, 492, 84, 62), Color("#5a3a22"))
+    draw_rect(Rect2(806, 500, 68, 54), Color("#7a4e2c"))
+    draw_circle(Vector2(862, 528), 5, Color("#ffd76a"))
+    draw_circle(HOUSE_DOOR + Vector2(0, -70), 60, Color(1.0, 0.8, 0.4, 0.10))
+    var ring := 0.5 + 0.3 * sin(pulse * 4.0)
+    draw_arc(HOUSE_DOOR + Vector2(0, 26), 44.0, 0.0, TAU, 40, Color(1.0, 0.85, 0.4, ring), 4.0)
+    _draw_text(_tr("باب البيت", "HOUSE DOOR"), HOUSE_DOOR + Vector2(0, 92), 19, Color("#ffe8a5"), true)
+    # Windows glow
+    for wx in [560.0, 680.0, 960.0, 1080.0]:
+        draw_rect(Rect2(wx, 470, 56, 44), Color("#ffd98a"))
+        draw_rect(Rect2(wx, 470, 56, 44), Color("#3a2e22"), false, 4.0)
+        draw_line(Vector2(wx + 28, 470), Vector2(wx + 28, 514), Color("#3a2e22"), 3.0)
+    # Trees and lamps
+    for p in [Vector2(400, 220), Vector2(1280, 240), Vector2(380, 520), Vector2(1300, 520), Vector2(150, 540)]:
+        _tex_rect(_tile(182), Rect2(p - Vector2(52, 52), Vector2(104, 104)))
+    for p in [Vector2(300, 600), Vector2(700, 600), Vector2(1100, 600), Vector2(1500, 600)]:
+        draw_circle(p, 85, Color(1.0, 0.8, 0.45, 0.10))
+        draw_line(p, p + Vector2(0, 46), Color("#9aa4aa"), 6.0)
+        draw_circle(p, 10, Color("#ffe3a1"))
+    # Cars: escape van (blue) + parked red car
+    _draw_car_sprite("car_blue", Rect2(120, 735, 200, 105), 90.0)
+    _draw_text(_tr("سيارة الهروب", "GETAWAY VAN"), Vector2(220, 725), 19, Color("#bfe3ff"), true)
+    draw_arc(VAN_POS + Vector2(120, 20), 52.0, 0.0, TAU, 40, Color(0.5, 0.85, 1.0, ring), 4.0)
+    _draw_car_sprite("car_red", Rect2(1180, 695, 160, 88), 90.0)
+    _draw_car_sprite("car_green", Rect2(1420, 820, 160, 88), 90.0)
+    # Security camera on house corner
+    var cam_pos := Vector2(1210, 545)
+    draw_rect(Rect2(cam_pos - Vector2(16, 12), Vector2(32, 24)), Color("#22262c"))
+    draw_circle(cam_pos + Vector2(sin(camera_angle), cos(camera_angle)) * 14.0, 7, Color("#e83a30"))
+    _draw_text(_tr("كاميرا", "CAMERA"), cam_pos + Vector2(0, -26), 15, Color("#ff9a8a"), true)
+
+func _draw_house_block(r: Rect2, roof: Color, label: String) -> void:
+    draw_rect(Rect2(r.position + Vector2(10, 14), r.size), Color(0, 0, 0, 0.35))
+    draw_rect(r, Color("#e8e0d0"))
+    var roof_r := Rect2(r.position + Vector2(14, 14), r.size - Vector2(28, 90))
+    draw_rect(roof_r, roof)
+    for y in range(int(roof_r.position.y) + 18, int(roof_r.end.y), 34):
+        draw_line(Vector2(roof_r.position.x + 8, y), Vector2(roof_r.end.x - 8, y), roof.darkened(0.22), 5.0)
+    draw_rect(roof_r, roof.darkened(0.35), false, 6.0)
+    draw_rect(Rect2(r.get_center().x - 34, r.position.y + 60, 68, 54), Color("#6a6f76"))
+    draw_rect(Rect2(r.get_center().x - 34, r.position.y + 60, 68, 54), Color("#454a50"), false, 4.0)
+    if label != "":
+        draw_rect(Rect2(r.get_center().x - 130, r.position.y + 22, 260, 40), Color(0, 0, 0, 0.45), true, 10.0)
+        _draw_text(label, Vector2(r.get_center().x, r.position.y + 50), 24, Color("#ffe8a5"), true)
+
+func _draw_car_sprite(name: String, r: Rect2, rot_deg: float) -> void:
+    var t: Texture2D = tex.get(name, null)
+    if t == null:
+        return
+    draw_circle(r.get_center() + Vector2(4, 8), r.size.x * 0.42, Color(0, 0, 0, 0.30))
+    draw_set_transform(r.get_center() - cam_offset, deg_to_rad(rot_deg), Vector2.ONE)
+    draw_texture_rect(t, Rect2(-r.size.y / 2.0, -r.size.x / 2.0, r.size.y, r.size.x), false)
+    draw_set_transform(-cam_offset, 0.0, Vector2.ONE)
+
+func _draw_house() -> void:
+    draw_rect(Rect2(0, 0, HOUSE_SIZE.x, HOUSE_SIZE.y), Color("#171d26"))
+    # Room floors
+    _tile_area(42, Rect2(82, 82, 478, 388), 64)                    # kitchen wood
+    _tile_area(7, Rect2(82, 82, 478, 200), 64, Color(0.92, 0.95, 0.95))  # kitchen tile top
+    _tile_area(96, Rect2(1000, 82, 478, 388), 64)                  # bedroom
+    _tile_area(7, Rect2(1200, 570, 278, 268), 64, Color(0.85, 0.93, 0.97))  # bathroom
+    _tile_area(42, Rect2(82, 490, 1098, 348), 64)                  # living
+    _tile_area(69, Rect2(580, 82, 400, 756), 64, Color(0.95, 0.9, 0.85))    # hallway
+    # Rugs
+    draw_rect(Rect2(170, 600, 300, 190), Color("#9e4a3a"))
+    draw_rect(Rect2(182, 612, 276, 166), Color("#b45a44"))
+    draw_rect(Rect2(182, 612, 276, 166), Color("#e8c98a"), false, 4.0)
+    draw_rect(Rect2(1075, 270, 240, 150), Color("#3a6e5e"))
+    draw_rect(Rect2(1087, 282, 216, 126), Color("#47826f"))
+    draw_rect(Rect2(1087, 282, 216, 126), Color("#e8c98a"), false, 4.0)
+    # Room labels
+    _draw_text(_tr("المطبخ", "KITCHEN"), Vector2(320, 455), 20, Color(1, 1, 1, 0.5), true)
+    _draw_text(_tr("غرفة النوم", "BEDROOM"), Vector2(1240, 455), 20, Color(1, 1, 1, 0.5), true)
+    _draw_text(_tr("الصالة", "LIVING ROOM"), Vector2(330, 825), 20, Color(1, 1, 1, 0.5), true)
+    _draw_text(_tr("الحمام", "BATHROOM"), Vector2(1340, 825), 20, Color(1, 1, 1, 0.5), true)
+    _draw_text(_tr("الممر", "HALLWAY"), Vector2(780, 180), 20, Color(1, 1, 1, 0.5), true)
+    # Furniture with shadows
+    for f in furniture:
+        var r: Rect2 = f["r"]
+        draw_rect(Rect2(r.position + Vector2(5, 8), r.size), Color(0, 0, 0, 0.28))
+        if _draw_furniture_special(f):
+            pass
+        else:
+            _draw_furniture_tiles(f)
+        var tiles: Array = []
+        var cols := int(ceil(sqrt(float(tiles.size()))))
+        if tiles.size() <= 3:
+            cols = tiles.size()
+        var rows := int(ceil(float(tiles.size()) / float(cols)))
+        for i in range(tiles.size()):
+            var cx := i % cols
+            var cy := i / cols
+            var cell := Rect2(r.position.x + r.size.x * cx / cols,
+                r.position.y + r.size.y * cy / rows,
+                r.size.x / cols, r.size.y / rows)
+            var mod := Color(0.55, 0.55, 0.55) if f["searched"] else Color.WHITE
+            _tex_rect(_tile(int(tiles[i])), cell, mod)
+        if int(f["search"]) > 0 and not f["searched"]:
+            var c := r.get_center()
+            var a := 0.55 + 0.35 * sin(pulse * 4.0)
+            draw_circle(c + Vector2(r.size.x * 0.32, -r.size.y * 0.32), 13, Color(1.0, 0.8, 0.3, a))
+            _draw_text("?", c + Vector2(r.size.x * 0.32, -r.size.y * 0.32 + 7), 20, Color("#3a2a10"), true)
+    # Walls with trim
+    for w in walls_house:
+        var r: Rect2 = w
+        draw_rect(Rect2(r.position + Vector2(4, 6), r.size), Color(0, 0, 0, 0.35))
+        draw_rect(r, Color("#e6dcc8"))
+        draw_rect(r, Color("#8a7a5c"), false, 3.0)
+    # Interior doors (swing open near player)
+    for d in doors:
+        var pos: Vector2 = d["pos"]
+        var open_amt := float(d["open"])
+        var length := 78.0
+        var base := Vector2.DOWN if d["vertical"] else Vector2.RIGHT
+        var ang := base.angle() + open_amt * 1.35
+        var end := pos + Vector2(cos(ang), sin(ang)) * length
+        draw_line(pos, end, Color("#7a4e2c"), 10.0)
+        draw_line(pos, end, Color("#9a6a3e"), 5.0)
+        draw_circle(pos, 6, Color("#454a50"))
+    # Front door inside + exit ring
+    draw_rect(Rect2(720, 830, 120, 34), Color("#5a3a22"))
+    var ring := 0.5 + 0.3 * sin(pulse * 4.0)
+    draw_arc(HOUSE_ENTRY, 42.0, 0.0, TAU, 40, Color(1.0, 0.85, 0.4, ring), 4.0)
+    _draw_text(_tr("الخروج", "EXIT"), HOUSE_ENTRY + Vector2(0, 66), 18, Color("#ffe8a5"), true)
+    # Warm room lights
+    for p in [Vector2(320, 280), Vector2(1240, 280), Vector2(330, 660), Vector2(780, 460), Vector2(1340, 700)]:
+        draw_circle(p, 150, Color(1.0, 0.82, 0.5, 0.07))
+        draw_circle(p, 80, Color(1.0, 0.82, 0.5, 0.06))
+
+func _draw_furniture_tiles(f: Dictionary) -> void:
+    var r: Rect2 = f["r"]
+    var tiles: Array = f["tiles"]
+    var cols := int(ceil(sqrt(float(tiles.size()))))
+    if tiles.size() <= 3:
+        cols = tiles.size()
+    var rows := int(ceil(float(tiles.size()) / float(cols)))
+    for i in range(tiles.size()):
+        var cx := i % cols
+        var cy := i / cols
+        var cell := Rect2(r.position.x + r.size.x * cx / cols,
+            r.position.y + r.size.y * cy / rows,
+            r.size.x / cols, r.size.y / rows)
+        var mod := Color(0.55, 0.55, 0.55) if f["searched"] else Color.WHITE
+        _tex_rect(_tile(int(tiles[i])), cell, mod)
+
+func _draw_furniture_special(f: Dictionary) -> bool:
+    var r: Rect2 = f["r"]
+    var label := str(f["label_en"])
+    var dim := 0.55 if f["searched"] else 1.0
+    match label:
+        "Bed":
+            draw_rect(r, Color("#6a4a2e") * dim, true, 10.0)
+            draw_rect(r.grow(-8), Color("#e8e4da") * dim, true, 8.0)
+            draw_rect(Rect2(r.position + Vector2(8, 34), Vector2(r.size.x - 16, r.size.y - 42)),
+                Color("#3e6e8e") * dim, true, 8.0)
+            draw_rect(Rect2(r.position + Vector2(14, 12), Vector2(70, 26)), Color("#ffffff") * dim, true, 8.0)
+            draw_rect(Rect2(r.position + Vector2(r.size.x - 84, 12), Vector2(70, 26)), Color("#ffffff") * dim, true, 8.0)
+            return true
+        "Wardrobe", "Hide wardrobe", "Display cabinet", "Pantry":
+            draw_rect(r, Color("#7a5636") * dim, true, 8.0)
+            draw_rect(r.grow(-6), Color("#8f6a42") * dim, true, 6.0)
+            draw_line(Vector2(r.get_center().x, r.position.y + 6),
+                Vector2(r.get_center().x, r.end.y - 6), Color("#5a3f26") * dim, 4.0)
+            draw_circle(r.get_center() + Vector2(-10, 0), 5, Color("#ffd76a") * dim)
+            draw_circle(r.get_center() + Vector2(10, 0), 5, Color("#ffd76a") * dim)
+            draw_rect(r, Color("#4e3822") * dim, false, 3.0)
+            return true
+        "Desk", "Dining table", "Kitchen table", "Coffee table", "Hall table":
+            draw_rect(r, Color("#9a6f45") * dim, true, 8.0)
+            draw_rect(r.grow(-8), Color("#b08256") * dim, true, 6.0)
+            draw_rect(Rect2(r.get_center() - Vector2(26, 16), Vector2(52, 32)), Color("#e8e0cc") * dim, true, 4.0)
+            return true
+        "Fridge":
+            draw_rect(r, Color("#cfd8dc") * dim, true, 8.0)
+            draw_line(Vector2(r.position.x + 6, r.position.y + 30),
+                Vector2(r.end.x - 6, r.position.y + 30), Color("#90a4ae") * dim, 4.0)
+            draw_line(Vector2(r.end.x - 14, r.position.y + 12),
+                Vector2(r.end.x - 14, r.position.y + 26), Color("#607d8b") * dim, 5.0)
+            return true
+        "Bathtub":
+            draw_rect(r, Color("#eceff1") * dim, true, 18.0)
+            draw_rect(r.grow(-12), Color("#a8d8ea") * dim, true, 14.0)
+            draw_circle(r.position + Vector2(24, r.size.y / 2.0), 8, Color("#90a4ae") * dim)
+            return true
+        "Drawers", "Bath cabinet":
+            draw_rect(r, Color("#8f6a42") * dim, true, 6.0)
+            for i in range(3):
+                var y := r.position.y + 8.0 + float(i) * (r.size.y - 16.0) / 3.0
+                draw_rect(Rect2(r.position.x + 8, y, r.size.x - 16, (r.size.y - 24.0) / 3.0),
+                    Color("#a67c52") * dim, true, 4.0)
+                draw_circle(Vector2(r.get_center().x, y + (r.size.y - 24.0) / 6.0), 4, Color("#ffd76a") * dim)
+            return true
+    return false
+
+func _draw_cones() -> void:
+    if state == "menu":
+        return
+    for g in guards:
+        if g["zone"] != zone:
+            continue
+        var pos: Vector2 = g["pos"]
+        var base := (g["dir"] as Vector2).angle()
+        var points := PackedVector2Array([pos])
+        for s in range(19):
+            var a := base - VISION_HALF_ANGLE + 2.0 * VISION_HALF_ANGLE * float(s) / 18.0
+            points.append(pos + Vector2(cos(a), sin(a)) * 250.0)
+        var seeing: bool = g["seeing"]
+        draw_colored_polygon(points,
+            Color(0.95, 0.25, 0.2, 0.22) if seeing else Color(1.0, 0.82, 0.35, 0.11))
+    if zone == "street":
+        var cam_pos := Vector2(1210, 545)
+        var base := Vector2(sin(camera_angle), cos(camera_angle)).angle()
+        var points := PackedVector2Array([cam_pos])
+        for s in range(15):
+            var a := base - 0.5 + float(s) / 14.0
+            points.append(cam_pos + Vector2(cos(a), sin(a)) * 270.0)
+        draw_colored_polygon(points, Color(0.95, 0.3, 0.25, 0.10))
+
+func _draw_loot() -> void:
+    if zone != "house":
+        return
+    for item in loot:
+        if item["taken"]:
+            continue
+        var p: Vector2 = item["pos"]
+        var bob := sin(pulse * 3.5 + p.x) * 3.0
+        draw_circle(p + Vector2(0, bob), 30, Color(1.0, 0.8, 0.3, 0.16 + 0.07 * sin(pulse * 4.0)))
+        match str(item["kind"]):
+            "cash":
+                draw_rect(Rect2(p + Vector2(-20, -12 + bob), Vector2(40, 24)), Color("#3f9e57"), true, 4.0)
+                draw_rect(Rect2(p + Vector2(-20, -12 + bob), Vector2(40, 24)), Color("#256b38"), false, 3.0)
+                draw_circle(p + Vector2(0, bob), 8, Color("#c9f2d2"))
+                _draw_text("$", p + Vector2(0, 6 + bob), 18, Color("#14532a"), true)
+            "jewel":
+                var pts := PackedVector2Array([
+                    p + Vector2(0, -20 + bob), p + Vector2(16, -4 + bob),
+                    p + Vector2(0, 20 + bob), p + Vector2(-16, -4 + bob)])
+                draw_colored_polygon(pts, Color("#57d7e8"))
+                draw_polyline(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]]), Color("#e8fbff"), 3.0)
+            "laptop":
+                draw_rect(Rect2(p + Vector2(-22, -16 + bob), Vector2(44, 30)), Color("#2b3138"), true, 4.0)
+                draw_rect(Rect2(p + Vector2(-18, -12 + bob), Vector2(36, 22)), Color("#7fd4ff"), true, 2.0)
+                draw_rect(Rect2(p + Vector2(-26, 14 + bob), Vector2(52, 7)), Color("#454c55"), true, 3.0)
+        _draw_text("%d$" % int(item["value"]), p + Vector2(0, 42 + bob), 16, Color("#ffe8a5"), true)
+
+func _draw_actor(tex_name: String, pos: Vector2, dir: Vector2, phase: float,
+        is_walking: bool, modulate := Color.WHITE) -> void:
+    var t: Texture2D = tex.get(tex_name, null)
+    draw_circle(pos + Vector2(2, 16), 20, Color(0, 0, 0, 0.35))
+    if t == null:
+        draw_circle(pos, 20, Color.WHITE)
+        return
+    var bob := absf(sin(phase)) * 4.0 if is_walking else 0.0
+    var size := Vector2(58, 76)
+    # Character sprites face right; rotate toward movement direction.
+    draw_set_transform(pos + Vector2(0, -bob) - cam_offset, dir.angle(), Vector2.ONE)
+    draw_texture_rect(t, Rect2(-size.x / 2.0, -size.y / 2.0, size.x, size.y), false, modulate)
+    draw_set_transform(-cam_offset, 0.0, Vector2.ONE)
+
+func _draw_actors() -> void:
+    var actors: Array = []
+    for g in guards:
+        if g["zone"] == zone:
+            actors.append({"y": (g["pos"] as Vector2).y, "g": g})
+    actors.append({"y": player.y, "g": null})
+    actors.sort_custom(func(a, b): return a["y"] < b["y"])
+    for a in actors:
+        if a["g"] == null:
+            if in_wardrobe:
+                continue
+            var mod := Color(1, 1, 1, 0.55) if hide_timer > 0.0 else Color.WHITE
+            _draw_actor("player_hold" if loot_count > 0 else "player",
+                player, facing, walk_phase, walking, mod)
+            if hide_timer > 0.0:
+                draw_arc(player, 40.0, -PI / 2.0,
+                    -PI / 2.0 + TAU * hide_timer / HIDE_DURATION, 36, Color("#57d9a3"), 4.0)
+            if search_target != null:
+                draw_arc(player + Vector2(0, -58), 20.0, -PI / 2.0,
+                    -PI / 2.0 + TAU * search_progress, 32, Color("#ffd76a"), 6.0)
+        else:
+            var g: Dictionary = a["g"]
+            _draw_actor(str(g["tex"]), g["pos"], g["dir"], float(g["phase"]), true)
+            if g["seeing"]:
+                _draw_text("!", (g["pos"] as Vector2) + Vector2(0, -52), 36, Color("#ff6b5e"), true)
+
+func _draw_particles() -> void:
+    for p in particles:
+        if p["zone"] != zone:
+            continue
+        var color: Color = p["color"]
+        color.a = clampf(float(p["life"]) / 0.7, 0.0, 1.0)
+        draw_circle(p["pos"], 4.0, color)
 
 func _format_time(t: float) -> String:
     var total := int(t)
     return "%d:%02d" % [int(total / 60), total % 60]
 
-func _draw() -> void:
-    _draw_city()
-    _draw_vision_cones()
-    _draw_game_objects()
-    _draw_particles()
-    _draw_hud()
-    if state == "playing" and detection > 0.6:
-        var alpha := 0.10 + 0.10 * sin(pulse * 10.0)
-        draw_rect(Rect2(0, 0, W, 10), Color(0.9, 0.2, 0.2, alpha))
-        draw_rect(Rect2(0, H - 10, W, 10), Color(0.9, 0.2, 0.2, alpha))
-        draw_rect(Rect2(0, 0, 10, H), Color(0.9, 0.2, 0.2, alpha))
-        draw_rect(Rect2(W - 10, 0, 10, H), Color(0.9, 0.2, 0.2, alpha))
+func _objective_text() -> String:
+    if loot_value < quota:
+        return _tr("اجمع غنيمة بقيمة %d$ على الأقل (%d$)" % [quota, loot_value],
+            "Steal at least $%d of loot ($%d)" % [quota, loot_value])
+    return _tr("اهرب إلى سيارة الهروب!", "Escape to the getaway van!")
+
+func _interact_prompt() -> String:
     if state != "playing":
-        _draw_overlay()
-
-func _draw_city() -> void:
-    draw_rect(Rect2(0, 0, W, H), Color("#111b24"))
-    draw_rect(Rect2(42, 150, 636, 990), Color("#303b40"))
-    for y in range(160, 1140, 42):
-        draw_line(Vector2(45, y), Vector2(675, y), Color(0.75, 0.82, 0.78, 0.045), 1.0)
-    for x in range(60, 680, 54):
-        draw_line(Vector2(x, 152), Vector2(x, 1140), Color(0.75, 0.82, 0.78, 0.035), 1.0)
-    draw_rect(Rect2(42, 150, 636, 42), Color("#777c76"))
-    draw_rect(Rect2(42, 1095, 636, 45), Color("#777c76"))
-    draw_rect(Rect2(42, 150, 34, 990), Color("#777c76"))
-    draw_rect(Rect2(644, 150, 34, 990), Color("#777c76"))
-    for x in range(86, 640, 68):
-        draw_line(Vector2(x, 171), Vector2(x + 28, 171), Color("#d3cbb1"), 3.0)
-        draw_line(Vector2(x, 1117), Vector2(x + 28, 1117), Color("#d3cbb1"), 3.0)
-    var signs := [_tr("السوق", "MARKET"), _tr("المقهى", "CAFE"), _tr("الفندق", "HOTEL"), _tr("المتجر", "STORE"), "", ""]
-    var walls := [Color("#53636a"), Color("#495c67"), Color("#59615e"), Color("#4e5c62"), Color("#485458"), Color("#485458")]
-    var accents := [Color("#d19a53"), Color("#c47c59"), Color("#8caa9b"), Color("#d1ad65"), Color("#9caa9e"), Color("#9caa9e")]
-    for i in range(buildings.size()):
-        _draw_building(buildings[i], walls[i], signs[i], accents[i])
-    _draw_car(obstacles[0], Color("#9a5147"))
-    _draw_car(obstacles[1], Color("#426e7a"))
-    _draw_car(obstacles[2], Color("#a18b55"))
-    _draw_bin(obstacles[3])
-    _draw_bin(obstacles[4])
-    _draw_lamp(Vector2(310, 225))
-    _draw_lamp(Vector2(410, 925))
-    _draw_lamp(Vector2(590, 500))
-    _draw_lamp(Vector2(130, 750))
-    for pos in [Vector2(88, 455), Vector2(632, 455), Vector2(88, 760), Vector2(632, 760)]:
-        draw_rect(Rect2(pos - Vector2(12, 9), Vector2(24, 18)), Color("#72583e"), true, 3.0)
-        draw_circle(pos + Vector2(0, -9), 13, Color("#4b7959"))
-        draw_circle(pos + Vector2(-5, -13), 6, Color("#6e9b68"))
-    # Exit arch; locked until the key is held on key levels.
-    var locked := key_required and not has_key
-    var glow := 0.13 + 0.05 * sin(pulse * 3.0)
-    draw_circle(EXIT_POS, 46, Color(0.95, 0.72, 0.28, glow))
-    draw_circle(EXIT_POS, 30, Color("#8a8f8c") if locked else Color("#e7bd62"))
-    draw_circle(EXIT_POS, 22, Color("#293c3b"))
-    if locked:
-        draw_rect(Rect2(EXIT_POS + Vector2(-10, -2), Vector2(20, 17)), Color("#d8b45c"), true, 3.0)
-        draw_arc(EXIT_POS + Vector2(0, -2), 8.0, PI, TAU, 14, Color("#d8b45c"), 3.5)
-        draw_circle(EXIT_POS + Vector2(0, 6), 3.5, Color("#293c3b"))
-    else:
-        _draw_text(_tr("مخرج", "EXIT"), EXIT_POS + Vector2(0, 6), 15, Color("#ffe8a5"), true)
-
-func _draw_building(r: Rect2, wall: Color, sign: String, accent: Color) -> void:
-    draw_rect(Rect2(r.position + Vector2(8, 10), r.size), Color(0, 0, 0, 0.30))
-    draw_rect(r, Color("#222b30"))
-    draw_rect(Rect2(r.position + Vector2(5, 5), r.size - Vector2(10, 10)), wall)
-    draw_rect(Rect2(r.position + Vector2(13, 13), r.size - Vector2(26, 26)), wall.lightened(0.12), false, 2.0)
-    draw_rect(Rect2(r.position + Vector2(16, 38), Vector2(25, 18)), Color("#35434a"), true, 3.0)
-    draw_rect(Rect2(r.end - Vector2(43, 61), Vector2(27, 20)), Color("#35434a"), true, 3.0)
-    draw_line(r.position + Vector2(12, r.size.y - 32), r.end - Vector2(12, 32), Color(0.9, 0.9, 0.8, 0.15), 2.0)
-    for wx in range(int(r.position.x + 24), int(r.end.x - 20), 42):
-        for wy in range(int(r.position.y + 66), int(r.end.y - 28), 45):
-            draw_rect(Rect2(wx, wy, 21, 27), Color("#263941"))
-            draw_rect(Rect2(wx + 3, wy + 3, 15, 19), accent.darkened(0.18))
-            draw_line(Vector2(wx + 10, wy + 3), Vector2(wx + 10, wy + 22), Color("#5a6867"), 1.0)
-    if sign != "":
-        draw_rect(Rect2(r.position.x + 17, r.position.y + 8, r.size.x - 34, 27), Color("#263b40"), true, 4.0)
-        _draw_text(sign, Vector2(r.get_center().x, r.position.y + 27), 13, accent, true)
-
-func _draw_car(r: Rect2, body: Color) -> void:
-    draw_rect(Rect2(r.position + Vector2(3, 6), r.size), Color(0, 0, 0, 0.3), true, 10.0)
-    draw_rect(r, body, true, 10.0)
-    draw_rect(Rect2(r.position + Vector2(17, 6), Vector2(r.size.x - 34, r.size.y - 12)), Color("#253740"), true, 6.0)
-    draw_rect(Rect2(r.position + Vector2(23, 9), Vector2(r.size.x - 46, 8)), Color("#91a9aa"), true, 3.0)
-    draw_circle(r.position + Vector2(12, 8), 4, Color("#f4dfa0"))
-    draw_circle(r.position + Vector2(r.size.x - 12, 8), 4, Color("#f4dfa0"))
-    draw_circle(r.position + Vector2(12, r.size.y - 7), 4, Color("#262b2d"))
-    draw_circle(r.position + Vector2(r.size.x - 12, r.size.y - 7), 4, Color("#262b2d"))
-
-func _draw_bin(r: Rect2) -> void:
-    draw_rect(Rect2(r.position + Vector2(3, 4), r.size), Color(0, 0, 0, 0.24))
-    draw_rect(r, Color("#36554e"), true, 4.0)
-    draw_rect(Rect2(r.position.x - 2, r.position.y - 4, r.size.x + 4, 7), Color("#91a69a"), true, 2.0)
-    draw_line(r.position + Vector2(10, 7), r.position + Vector2(10, r.size.y - 3), Color("#a1b3a6"), 2.0)
-
-func _draw_lamp(p: Vector2) -> void:
-    draw_circle(p, 44, Color(1.0, 0.77, 0.38, 0.055))
-    draw_circle(p, 30, Color(1.0, 0.77, 0.38, 0.07))
-    draw_circle(p, 17, Color(1.0, 0.77, 0.38, 0.06))
-    draw_line(p + Vector2(0, 5), p + Vector2(0, 29), Color("#aeb7ad"), 4.0)
-    draw_circle(p, 6, Color("#ffe3a1"))
-
-func _draw_vision_cones() -> void:
-    if state == "menu":
-        return
-    var vision_range := minf(190.0 + float(level) * 2.0, 232.0)
-    for i in range(guards.size()):
-        var g: Vector2 = guards[i]
-        var base_angle := guard_dirs[i].angle()
-        var points := PackedVector2Array()
-        points.append(g)
-        var segments := 18
-        for s in range(segments + 1):
-            var a := base_angle - VISION_HALF_ANGLE + 2.0 * VISION_HALF_ANGLE * float(s) / float(segments)
-            points.append(g + Vector2(cos(a), sin(a)) * vision_range)
-        var seeing := i < guard_seeing.size() and guard_seeing[i]
-        var color := Color(0.95, 0.25, 0.2, 0.20) if seeing else Color(1.0, 0.82, 0.35, 0.10)
-        draw_colored_polygon(points, color)
-
-func _draw_key_icon(center: Vector2, scale_factor: float, color: Color) -> void:
-    draw_arc(center + Vector2(-8, 0) * scale_factor, 8.0 * scale_factor, 0.0, TAU, 20, color, 4.0 * scale_factor)
-    draw_line(center, center + Vector2(20, 0) * scale_factor, color, 4.0 * scale_factor)
-    draw_line(center + Vector2(14, 0) * scale_factor, center + Vector2(14, 8) * scale_factor, color, 4.0 * scale_factor)
-    draw_line(center + Vector2(20, 0) * scale_factor, center + Vector2(20, 10) * scale_factor, color, 4.0 * scale_factor)
-
-func _draw_game_objects() -> void:
-    for c in coins:
-        var bob := sin(pulse * 3.0 + c.x) * 3.0
-        draw_circle(c + Vector2(0, bob + 5), 12, Color(0, 0, 0, 0.25))
-        draw_circle(c + Vector2(0, bob), 21, Color(1.0, 0.78, 0.25, 0.13))
-        draw_circle(c + Vector2(0, bob), 12, Color("#ffd15c"))
-        draw_arc(c + Vector2(0, bob), 8.0, 0.0, TAU, 20, Color("#c9932e"), 2.0)
-        draw_circle(c + Vector2(-3, bob - 4), 4, Color("#fff4c5"))
-    if key_required and not has_key and key_pos != Vector2.ZERO:
-        var bob := sin(pulse * 3.5) * 3.0
-        draw_circle(key_pos + Vector2(0, bob), 30, Color(1.0, 0.85, 0.4, 0.16 + 0.06 * sin(pulse * 4.0)))
-        _draw_key_icon(key_pos + Vector2(0, bob), 1.15, Color("#ffd76a"))
-    for i in range(guards.size()):
-        _draw_guard(i)
-    _draw_person(player, facing, Color("#238ca4") if hide_timer <= 0.0 else Color("#17677b"))
-    if hide_timer > 0.0:
-        draw_circle(player, 34, Color(0.25, 0.9, 0.65, 0.10))
-        draw_arc(player, 34.0, -PI / 2.0, -PI / 2.0 + TAU * hide_timer / HIDE_DURATION, 32, Color("#57d9a3"), 3.0)
-
-func _draw_guard(i: int) -> void:
-    var g: Vector2 = guards[i]
-    var dir := guard_dirs[i]
-    var phase := guard_phases[i]
-    var bob := absf(sin(phase)) * 3.0
-    var body := g + Vector2(0, -bob)
-    draw_circle(g + Vector2(2, 14), 20, Color(0, 0, 0, 0.30))
-    var swing := sin(phase) * 9.0
-    draw_line(body + Vector2(-5, 12), body + Vector2(-5 + swing, 24), Color("#2b2f36"), 6.0)
-    draw_line(body + Vector2(5, 12), body + Vector2(5 - swing, 24), Color("#3a3f47"), 6.0)
-    draw_circle(body, 21, Color("#842f37"))
-    draw_line(body + Vector2(-16, 2), body + Vector2(-22, 10 - swing * 0.5), Color("#d7a77e"), 5.0)
-    draw_line(body + Vector2(16, 2), body + Vector2(22, 10 + swing * 0.5), Color("#d7a77e"), 5.0)
-    draw_circle(body + Vector2(dir.x * 3.0, -6), 14, Color("#d16a60"))
-    draw_arc(body + Vector2(dir.x * 3.0, -8), 14.0, PI, TAU, 18, Color("#3a3f47"), 6.0)
-    draw_circle(body + Vector2(dir.x * 7.0 - 5.0, -8), 3, Color.WHITE)
-    draw_circle(body + Vector2(dir.x * 7.0 + 5.0, -8), 3, Color.WHITE)
-    draw_circle(body + Vector2(dir.x * 9.0 - 5.0, -8), 1.5, Color("#242a2c"))
-    draw_circle(body + Vector2(dir.x * 9.0 + 5.0, -8), 1.5, Color("#242a2c"))
-    var seeing := i < guard_seeing.size() and guard_seeing[i]
-    draw_arc(body, 23.0, 0.0, TAU, 24, Color("#ff5a4d") if seeing else Color("#f0a08b"), 2.5 if seeing else 2.0)
-    if seeing:
-        _draw_text("!", body + Vector2(0, -34), 30, Color("#ff6b5e"), true)
-
-func _draw_person(p: Vector2, direction: Vector2, shirt: Color) -> void:
-    var angle := direction.angle()
-    var side := Vector2(-sin(angle), cos(angle))
-    var forward := direction.normalized()
-    var swing := sin(walk_phase) * 7.0 if walking else 0.0
-    draw_circle(p + Vector2(2, 12), 17.0, Color(0, 0, 0, 0.30))
-    var leg_a := p + side * 5.0 - forward * swing * 0.55
-    var leg_b := p - side * 5.0 + forward * swing * 0.55
-    draw_line(leg_a + Vector2(0, 5), leg_a + forward * 12.0 + Vector2(0, 5), Color("#202b32"), 6.0)
-    draw_line(leg_b + Vector2(0, 5), leg_b - forward * 8.0 + Vector2(0, 5), Color("#303a40"), 6.0)
-    draw_colored_polygon(PackedVector2Array([p + Vector2(-10, -7), p + Vector2(10, -7), p + Vector2(12, 10), p + Vector2(-12, 10)]), shirt)
-    draw_line(p - side * 9.0, p - side * 13.0 + forward * swing * 0.45, Color("#d7a77e"), 5.0)
-    draw_line(p + side * 9.0, p + side * 13.0 - forward * swing * 0.45, Color("#d7a77e"), 5.0)
-    draw_circle(p - forward * 10.0, 10.0, Color("#c58e68"))
-    draw_arc(p - forward * 10.0, 10.0, PI, TAU, 18, Color("#25272a"), 5.0)
-    draw_circle(p - forward * 11.0 - side * 3.0, 1.5, Color("#242a2c"))
-    draw_circle(p - forward * 11.0 + side * 3.0, 1.5, Color("#242a2c"))
-    draw_arc(p, 18.0, 0.0, TAU, 24, Color("#b9e8e3"), 1.5)
-
-func _draw_particles() -> void:
-    for p in particles:
-        var life := float(p["life"])
-        var color: Color = p["color"]
-        color.a = clampf(life / 0.65, 0.0, 1.0)
-        draw_circle(p["pos"], 3.5, color)
+        return ""
+    if zone == "street" and player.distance_to(HOUSE_DOOR) < 95.0:
+        return _tr("ادخل البيت", "Enter house")
+    if zone == "house" and player.distance_to(HOUSE_ENTRY) < 85.0:
+        return _tr("اخرج من البيت", "Leave house")
+    if zone == "house":
+        for f in furniture:
+            if f["label_en"] == "Hide wardrobe" and \
+                    (f["r"] as Rect2).get_center().distance_to(player) < 110.0:
+                return _tr("اختبئ في الخزانة", "Hide in wardrobe")
+        var f = _nearest_searchable()
+        if f != null:
+            return _tr("فتّش %s" % f["label_ar"], "Search %s" % f["label_en"])
+    return ""
 
 func _draw_hud() -> void:
-    draw_rect(Rect2(0, 0, W, 132), Color("#101820"))
-    draw_line(Vector2(0, 131), Vector2(W, 131), Color("#c9a45b"), 2.0)
-    _draw_text("SMART THIEF", Vector2(26, 48), 27, Color("#f6f0df"), false)
-    _draw_text(_tr("اللص الذكي", "CITY HEIST"), Vector2(28, 82), 17, Color("#c6b98f"), false)
-    _draw_text("%02d / 20" % level, Vector2(330, 49), 24, Color("#f2ce78"), true)
-    _draw_text("%d / %d  ◈" % [collected, total_coins], Vector2(330, 91), 19, Color("#f4e1aa"), true)
-    _draw_text(_format_time(elapsed), Vector2(495, 49), 22, Color("#d2ded8"), true)
-    if key_required:
-        _draw_key_icon(Vector2(482, 84), 0.85, Color("#ffd76a") if has_key else Color("#6d7a7d"))
+    if state == "menu":
+        return
+    draw_rect(Rect2(0, 0, W, 68), Color(0.05, 0.08, 0.12, 0.88))
+    draw_line(Vector2(0, 67), Vector2(W, 67), Color("#c9a45b"), 2.0)
+    _draw_text("SMART THIEF", Vector2(24, 42), 26, Color("#f6f0df"), false)
+    _draw_text(_tr("المرحلة %02d" % level, "LEVEL %02d" % level), Vector2(110, 62), 15, Color("#f2ce78"), true)
+    _draw_text(_objective_text(), Vector2(640, 42), 20,
+        Color("#8fe3a8") if loot_value >= quota else Color("#f4e1aa"), true)
+    _draw_text(_format_time(elapsed), Vector2(1080, 42), 24, Color("#d2ded8"), true)
     draw_circle(PAUSE_CENTER, PAUSE_RADIUS, Color("#273a40"))
-    _draw_text("Ⅱ", PAUSE_CENTER + Vector2(0, 9), 27, Color.WHITE, true)
-    # Detection meter directly under the HUD bar.
+    _draw_text("Ⅱ", PAUSE_CENTER + Vector2(0, 9), 26, Color.WHITE, true)
+    # Detection meter
     if state == "playing" or state == "caught":
-        draw_rect(Rect2(42, 138, 636, 12), Color(0, 0, 0, 0.45), true, 6.0)
+        draw_rect(Rect2(340, 76, 600, 13), Color(0, 0, 0, 0.5), true, 6.0)
         if detection > 0.0:
-            var fill := Color("#ffd15c").lerp(Color("#e83a30"), detection)
-            draw_rect(Rect2(42, 138, 636.0 * detection, 12), fill, true, 6.0)
-        _draw_text(_tr("الكشف", "DETECTION"), Vector2(48, 168), 13, Color(1, 1, 1, 0.55), false)
-    # Bottom action bar with hide cooldown state.
-    draw_rect(Rect2(0, 1150, W, 130), Color("#101820"))
-    draw_line(Vector2(0, 1150), Vector2(W, 1150), Color("#c9a45b"), 2.0)
-    var hide_color := Color("#245a56")
-    var hide_label := _tr("اختباء", "HIDE")
+            draw_rect(Rect2(340, 76, 600.0 * detection, 13),
+                Color("#ffd15c").lerp(Color("#e83a30"), detection), true, 6.0)
+        _draw_text(_tr("الكشف", "DETECTION"), Vector2(640, 106), 14, Color(1, 1, 1, 0.65), true)
+    if toast_time > 0.0 and toast != "":
+        draw_rect(Rect2(390, 118, 500, 46), Color(0.08, 0.16, 0.17, 0.92), true, 12.0)
+        _draw_text(toast, Vector2(640, 148), 19, Color("#f4e6bd"), true)
+    if state != "playing":
+        return
+    # Joystick
+    if joy_active:
+        draw_circle(joy_base, 72, Color(1, 1, 1, 0.10))
+        draw_arc(joy_base, 72.0, 0.0, TAU, 40, Color(1, 1, 1, 0.35), 3.0)
+        draw_circle(joy_base + joy_vec * 48.0, 34, Color(1, 1, 1, 0.30))
+    else:
+        draw_circle(Vector2(120, 600), 62, Color(1, 1, 1, 0.07))
+        draw_arc(Vector2(120, 600), 62.0, 0.0, TAU, 40, Color(1, 1, 1, 0.22), 3.0)
+        draw_circle(Vector2(120, 600), 28, Color(1, 1, 1, 0.16))
+    # Interact + hide buttons
+    var prompt := _interact_prompt()
+    var i_col := Color("#b17a3d") if prompt != "" else Color(0.25, 0.28, 0.32, 0.75)
+    draw_circle(INTERACT_CENTER, INTERACT_RADIUS, i_col)
+    draw_arc(INTERACT_CENTER, INTERACT_RADIUS, 0.0, TAU, 44, Color(1, 1, 1, 0.5), 3.0)
+    _draw_text(_tr("تفاعل", "USE"), INTERACT_CENTER + Vector2(0, 8), 24, Color.WHITE, true)
+    if prompt != "":
+        draw_rect(Rect2(INTERACT_CENTER + Vector2(-150, -108), Vector2(300, 40)),
+            Color(0, 0, 0, 0.75), true, 10.0)
+        _draw_text(prompt, INTERACT_CENTER + Vector2(0, -80), 19, Color("#ffe8a5"), true)
+    var h_col := Color("#245a56")
+    var h_label := _tr("اختباء", "HIDE")
     if hide_timer > 0.0:
-        hide_color = Color("#2e8a6e")
-        hide_label = _tr("مختبئ %.0f" % ceilf(hide_timer), "HIDDEN %.0f" % ceilf(hide_timer))
+        h_col = Color("#2e8a6e")
+        h_label = _tr("مختبئ", "HIDDEN")
     elif hide_cooldown > 0.0:
-        hide_color = Color("#3c464c")
-        hide_label = _tr("اختباء %.0f" % ceilf(hide_cooldown), "HIDE %.0f" % ceilf(hide_cooldown))
-    draw_rect(BTN_HIDE, hide_color, true, 16.0)
-    if hide_cooldown > 0.0 and hide_timer <= 0.0:
-        var frac := 1.0 - hide_cooldown / HIDE_COOLDOWN
-        draw_rect(Rect2(BTN_HIDE.position, Vector2(BTN_HIDE.size.x * frac, BTN_HIDE.size.y)), Color(0.25, 0.75, 0.6, 0.35), true, 16.0)
-    _draw_text(hide_label, BTN_HIDE.get_center() + Vector2(0, 8), 23, Color.WHITE, true)
-    _draw_text(_tr("المس الطريق للتحرك", "TAP TO MOVE"), Vector2(468, 1212), 17, Color("#c5d2ca"), true)
-    if toast_time > 0.0:
-        draw_rect(Rect2(120, 180, 480, 48), Color("#1b3436"), true, 12.0)
-        _draw_text(toast, Vector2(360, 211), 17, Color("#f4e6bd"), true)
+        h_col = Color("#3c464c")
+        h_label = "%.0f" % ceilf(hide_cooldown)
+    draw_circle(HIDE_CENTER, HIDE_RADIUS, h_col)
+    draw_arc(HIDE_CENTER, HIDE_RADIUS, 0.0, TAU, 40, Color(1, 1, 1, 0.4), 3.0)
+    _draw_text(h_label, HIDE_CENTER + Vector2(0, 7), 19, Color.WHITE, true)
 
 func _draw_star(center: Vector2, radius: float, filled: bool) -> void:
     var points := PackedVector2Array()
@@ -720,50 +1069,71 @@ func _total_stars() -> int:
     return total
 
 func _draw_overlay() -> void:
-    draw_rect(Rect2(0, 0, W, H), Color(0.025, 0.055, 0.075, 0.86))
-    draw_rect(Rect2(48, 330, 624, 620), Color("#1d3038"), true, 28.0)
-    draw_rect(Rect2(58, 340, 604, 600), Color("#263c43"), false, 2.0)
-    var heading := _tr("اللص الذكي", "SMART THIEF")
-    var sub := _tr("مغامرة التسلل في المدينة", "A CITY STEALTH ADVENTURE")
+    if state == "menu":
+        draw_rect(Rect2(0, 0, W, H), Color(0.02, 0.04, 0.09, 0.55))
+        draw_rect(Rect2(340, 60, 600, 620), Color(0.07, 0.13, 0.18, 0.94), true, 28.0)
+        draw_rect(Rect2(352, 72, 576, 596), Color("#c9a45b"), false, 2.0)
+        _draw_actor_screen("player", Vector2(640, 205), 2.0)
+        _draw_text(_tr("اللص الذكي", "SMART THIEF"), Vector2(640, 330), 52, Color("#f5d58b"), true)
+        _draw_text(_tr("اسرق البيوت… واهرب دون أن تُكشف", "ROB THE HOUSES. ESCAPE UNSEEN."),
+            Vector2(640, 372), 20, Color("#d2ded8"), true)
+        _draw_text(_tr("نجومك: %d / 60" % _total_stars(), "YOUR STARS: %d / 60" % _total_stars()),
+            Vector2(640, 402), 17, Color("#f2ce78"), true)
+        _draw_button(BTN_PRIMARY, _tr("ابدأ اللعب", "NEW GAME"), Color("#b17a3d"))
+        _draw_button(BTN_SECONDARY, _tr("متابعة المرحلة %02d" % best_level,
+            "CONTINUE — LEVEL %02d" % best_level), Color("#376d68"))
+        _draw_text(_tr("اللغة: العربية / English  •  اضغط للتغيير",
+            "LANGUAGE: English / العربية  •  TAP TO SWITCH"), Vector2(640, 638), 16, Color("#d2c59f"), true)
+        return
+    draw_rect(Rect2(0, 0, W, H), Color(0.02, 0.04, 0.08, 0.78))
+    draw_rect(Rect2(340, 110, 600, 500), Color("#1d3038"), true, 28.0)
+    draw_rect(Rect2(352, 122, 576, 476), Color("#c9a45b"), false, 2.0)
+    var heading := ""
+    var sub := ""
     if state == "paused":
         heading = _tr("اللعبة متوقفة", "PAUSED")
-        sub = _tr("خذ وقتك ثم أكمل المهمة", "Take a breath, then continue")
+        sub = _tr("خذ وقتك ثم أكمل السرقة", "Take a breath, then continue")
     elif state == "won":
-        heading = _tr("أحسنت! المهمة اكتملت", "MISSION COMPLETE!")
-        sub = _tr("جمعت كل القطع ووصلت للمخرج", "All loot collected. Exit reached.")
+        heading = _tr("هربت بالغنيمة!", "CLEAN GETAWAY!")
+        sub = _tr("غنيمتك %d$ في %s" % [loot_value, _format_time(elapsed)],
+            "You stole $%d in %s" % [loot_value, _format_time(elapsed)])
     elif state == "caught":
         heading = _tr("تم كشفك!", "YOU WERE SPOTTED")
-        sub = _tr("ابتعد عن مخاريط رؤية الحراس", "Stay out of the vision cones")
-    _draw_text(heading, Vector2(360, 465), 36, Color("#f5d58b"), true)
-    _draw_text(sub, Vector2(360, 520), 18, Color("#d2ded8"), true)
-    if state == "menu":
-        _draw_text(_tr("اجمع العملات وتجنب الحراس", "COLLECT LOOT. AVOID GUARDS."), Vector2(360, 590), 17, Color("#b9c9c1"), true)
-        _draw_text(_tr("نجومك: %d / 60" % _total_stars(), "YOUR STARS: %d / 60" % _total_stars()), Vector2(360, 632), 17, Color("#f2ce78"), true)
-        _draw_button(BTN_PRIMARY, _tr("ابدأ اللعب", "NEW GAME"), Color("#b17a3d"))
-        _draw_button(BTN_SECONDARY, _tr("متابعة المرحلة %02d" % best_level, "CONTINUE — LEVEL %02d" % best_level), Color("#376d68"))
-        _draw_text(_tr("اللغة: العربية / English  •  اضغط للتغيير", "LANGUAGE: English / العربية  •  TAP TO SWITCH"), Vector2(360, 1000), 15, Color("#d2c59f"), true)
-        _draw_text("20 " + _tr("مرحلة", "LEVELS") + "  •  " + _tr("تعمل دون إنترنت", "OFFLINE PLAY"), Vector2(360, 1070), 16, Color("#91aaa0"), true)
-    elif state == "paused":
+        sub = _tr("ابتعد عن مخاريط الرؤية والكاميرات", "Avoid vision cones and cameras")
+    _draw_text(heading, Vector2(640, 225), 42, Color("#f5d58b"), true)
+    _draw_text(sub, Vector2(640, 275), 20, Color("#d2ded8"), true)
+    if state == "paused":
         _draw_button(BTN_PRIMARY, _tr("متابعة اللعب", "RESUME"), Color("#39786c"))
         _draw_button(BTN_SECONDARY, _tr("القائمة الرئيسية", "MAIN MENU"), Color("#59636a"))
     elif state == "won":
         for i in range(3):
-            _draw_star(Vector2(270 + i * 90, 610), 36.0, i < stars_earned)
-        _draw_text(_tr("وقتك: %s" % _format_time(elapsed), "YOUR TIME: %s" % _format_time(elapsed)), Vector2(360, 690), 20, Color("#d2ded8"), true)
-        if best_times.has(level):
-            _draw_text(_tr("أفضل وقت: %s" % _format_time(float(best_times[level])), "BEST TIME: %s" % _format_time(float(best_times[level]))), Vector2(360, 726), 16, Color("#91aaa0"), true)
-        _draw_button(BTN_OVERLAY, _tr("المرحلة التالية", "NEXT LEVEL"), Color("#b17a3d"))
+            _draw_star(Vector2(550 + i * 90, 370), 40.0, i < stars_earned)
+        _draw_text(_tr("أعلى كشف: %d%%" % int(max_detection * 100.0),
+            "PEAK DETECTION: %d%%" % int(max_detection * 100.0)),
+            Vector2(640, 455), 18, Color("#91aaa0"), true)
+        _draw_button(BTN_OVERLAY, _tr("البيت التالي", "NEXT HOUSE"), Color("#b17a3d"))
     else:
         _draw_button(BTN_OVERLAY, _tr("إعادة المحاولة", "TRY AGAIN"), Color("#a34f45"))
 
+func _draw_actor_screen(tex_name: String, pos: Vector2, scale_factor: float) -> void:
+    var t: Texture2D = tex.get(tex_name, null)
+    if t:
+        var size := Vector2(58, 76) * scale_factor
+        draw_circle(pos + Vector2(0, size.y * 0.42), size.x * 0.42, Color(0, 0, 0, 0.35))
+        draw_set_transform(pos, -PI / 2.0, Vector2.ONE)
+        draw_texture_rect(t, Rect2(-size.x / 2.0, -size.y / 2.0, size.x, size.y), false)
+        draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
 func _draw_button(r: Rect2, label: String, color: Color) -> void:
-    draw_rect(Rect2(r.position + Vector2(0, 7), r.size), Color(0, 0, 0, 0.28), true, 18.0)
+    draw_rect(Rect2(r.position + Vector2(0, 7), r.size), Color(0, 0, 0, 0.35), true, 18.0)
     draw_rect(r, color, true, 18.0)
-    draw_rect(r.grow(-3), color.lightened(0.12), false, 2.0)
-    _draw_text(label, r.get_center() + Vector2(0, 9), 25, Color("#fff8e8"), true)
+    draw_rect(r.grow(-3), color.lightened(0.15), false, 2.0)
+    _draw_text(label, r.get_center() + Vector2(0, 9), 27, Color("#fff8e8"), true)
 
 func _draw_text(value: String, pos: Vector2, size: int, color: Color, centered := true) -> void:
     var font := ThemeDB.fallback_font
-    var width := 650.0
+    var width := 900.0
     var x := pos.x - width * 0.5 if centered else pos.x
-    draw_string(font, Vector2(x, pos.y), value, HORIZONTAL_ALIGNMENT_CENTER if centered else HORIZONTAL_ALIGNMENT_LEFT, width, size, color)
+    draw_string(font, Vector2(x, pos.y), value,
+        HORIZONTAL_ALIGNMENT_CENTER if centered else HORIZONTAL_ALIGNMENT_LEFT,
+        width, size, color)
