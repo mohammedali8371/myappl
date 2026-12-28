@@ -77,22 +77,15 @@ jobs:
           # libgodot_android.so is ~57MB stored uncompressed by default;
           # compressed it is ~18MB, so the APK drops from ~63MB to ~21MB.
           # Android extracts the libs on install (extractNativeLibs=true).
-          python3 - <<'PYEOF'
-          import pathlib, re
-          gradle = pathlib.Path("android/build/build.gradle")
-          text = gradle.read_text()
-          if "useLegacyPackaging" in text:
-              text = re.sub(r"useLegacyPackaging\s*=?\s*false", "useLegacyPackaging = true", text)
-          else:
-              text = text.replace("android {", "android {\n    packagingOptions { jniLibs { useLegacyPackaging = true } }", 1)
-          gradle.write_text(text)
-          assert "useLegacyPackaging = true" in gradle.read_text(), "legacy packaging patch failed"
-          for manifest in pathlib.Path("android/build").rglob("AndroidManifest.xml"):
-              m = manifest.read_text()
-              if 'android:extractNativeLibs="false"' in m:
-                  manifest.write_text(m.replace('android:extractNativeLibs="false"', 'android:extractNativeLibs="true"'))
-          print("legacy packaging enabled: native libs will be compressed in APK")
-          PYEOF
+          if grep -q useLegacyPackaging android/build/build.gradle; then
+            sed -i 's/useLegacyPackaging[[:space:]]*=[[:space:]]*false/useLegacyPackaging = true/' android/build/build.gradle
+          else
+            sed -i '0,/^android {/s//android {
+    packagingOptions { jniLibs { useLegacyPackaging = true } }/' android/build/build.gradle
+          fi
+          grep -q 'useLegacyPackaging = true' android/build/build.gradle
+          find android/build -name AndroidManifest.xml -exec sed -i 's/android:extractNativeLibs="false"/android:extractNativeLibs="true"/g' {} +
+          echo 'legacy packaging enabled: native libs will be compressed in APK'
           grep -n "useLegacyPackaging" android/build/build.gradle
           printf "%s\\n" "4.3.stable" > android/.build_version
           test "$(cat android/.build_version)" = "4.3.stable"
@@ -116,16 +109,11 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs build/smart-thief-armv7.apk
           file build/smart-thief-arm64.apk build/smart-thief-armv7.apk
           du -h build/smart-thief-arm64.apk build/smart-thief-armv7.apk
-          python3 - <<'PYEOF'
-          import zipfile
-          for apk in ("build/smart-thief-arm64.apk", "build/smart-thief-armv7.apk"):
-              z = zipfile.ZipFile(apk)
-              for i in z.infolist():
-                  if i.filename.endswith(".so"):
-                      print(apk, i.filename, "raw", i.file_size, "stored", i.compress_size, "method", i.compress_type)
-                      assert i.compress_type != 0, "native lib not compressed in " + apk
-          print("native library compression verified")
-          PYEOF
+          for apk in build/smart-thief-arm64.apk build/smart-thief-armv7.apk; do
+            unzip -v "$apk" | grep '.so'
+            if unzip -v "$apk" | grep -E 'Stored.*.so'; then echo "native lib not compressed in $apk"; exit 1; fi
+          done
+          echo 'native library compression verified'
           sha256sum build/smart-thief-arm64.apk build/smart-thief-armv7.apk
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
