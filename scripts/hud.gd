@@ -76,7 +76,14 @@ func _draw_hud() -> void:
 		joy_base = Vector2(game.joy_origin.x * 1280.0 / vp.x, game.joy_origin.y * 720.0 / vp.y)
 	draw_circle(joy_base, 78, Color(1, 1, 1, 0.10))
 	draw_arc(joy_base, 78, 0, TAU, 48, Color(1, 1, 1, 0.35), 3.0)
+	# direction arrows so stick directions are unambiguous
+	for a in [Vector2(0, -1), Vector2(0, 1), Vector2(-1, 0), Vector2(1, 0)]:
+		var tip: Vector2 = joy_base + a * 66.0
+		var side := Vector2(-a.y, a.x) * 10.0
+		draw_colored_polygon(PackedVector2Array([tip, tip - a * 18.0 + side, tip - a * 18.0 - side]),
+			Color(1, 1, 1, 0.45))
 	draw_circle(joy_base + game.joy_vec * 46.0, 36, Color(1, 1, 1, 0.30))
+	_draw_objective()
 	# action buttons
 	_action_button(Vector2(1150, 590), 58, game._tr("سرقة", "STEAL"), Color("#b17a3d"))
 	var hide_col := Color("#2e7d6b") if game.hide_cooldown <= 0 else Color("#4a555e")
@@ -84,6 +91,38 @@ func _draw_hud() -> void:
 		game._tr("اختباء", "HIDE") if game.hide_cooldown <= 0 else "%d" % int(ceil(game.hide_cooldown)), hide_col)
 	if game.hide_timer > 0:
 		_text(game._tr("🫥 مختبئ", "🫥 HIDDEN"), Vector2(640, 250), 26, Color("#9fe8c9"))
+
+func _draw_objective() -> void:
+	# Golden objective compass: arrow + distance to door / escape car.
+	if game.state != "playing":
+		return
+	var goal: Vector3 = game.objective_pos()
+	var to_goal: Vector3 = goal - game.player_pos
+	to_goal.y = 0
+	var dist := to_goal.length()
+	var label: String
+	if game.loot >= game.loot_target:
+		label = game._tr("اهرب إلى السيارة", "ESCAPE CAR")
+	elif game._inside_house(game.player_pos):
+		label = game._tr("اجمع الغنيمة", "STEAL LOOT")
+	else:
+		label = game._tr("باب البيت المستهدف", "TARGET HOUSE DOOR")
+	_panel(Rect2(830, 14, 300, 92), Color(0.04, 0.07, 0.11, 0.72))
+	_text(label, Vector2(1028, 52), 21, Color("#ffd98a"), true, 200.0)
+	_text("%dm" % int(round(dist)), Vector2(1028, 90), 24, Color("#e8f0e8"), true, 200.0)
+	# arrow rotated relative to camera view (up = straight ahead on screen)
+	var look := Vector3(-sin(game.cam_yaw), 0, -cos(game.cam_yaw))
+	var right := Vector3(-look.z, 0, look.x)
+	var ang := atan2(to_goal.normalized().dot(right), to_goal.normalized().dot(look))
+	var centre := Vector2(880, 60)
+	var dir2 := Vector2(sin(ang), -cos(ang))
+	var side2 := Vector2(-dir2.y, dir2.x)
+	draw_circle(centre, 34, Color(1, 0.78, 0.25, 0.16))
+	draw_arc(centre, 34, 0, TAU, 40, Color(1, 0.78, 0.25, 0.6), 2.5)
+	draw_colored_polygon(PackedVector2Array([
+		centre + dir2 * 26.0,
+		centre - dir2 * 14.0 + side2 * 13.0,
+		centre - dir2 * 14.0 - side2 * 13.0]), Color("#ffd24d"))
 
 func _action_button(center: Vector2, radius: float, label: String, color: Color) -> void:
 	draw_circle(center + Vector2(0, 5), radius, Color(0, 0, 0, 0.4))

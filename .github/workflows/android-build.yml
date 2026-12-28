@@ -73,6 +73,27 @@ jobs:
           mkdir -p android/build
           unzip -q "$TEMPLATE_DIR/android_source.zip" -d android/build
           test -f android/build/build.gradle
+          # Compress native libraries inside the APK (legacy packaging).
+          # libgodot_android.so is ~57MB stored uncompressed by default;
+          # compressed it is ~18MB, so the APK drops from ~63MB to ~21MB.
+          # Android extracts the libs on install (extractNativeLibs=true).
+          python3 - <<'PYEOF'
+          import pathlib, re
+          gradle = pathlib.Path("android/build/build.gradle")
+          text = gradle.read_text()
+          if "useLegacyPackaging" in text:
+              text = re.sub(r"useLegacyPackaging\s*=?\s*false", "useLegacyPackaging = true", text)
+          else:
+              text = text.replace("android {", "android {\n    packagingOptions { jniLibs { useLegacyPackaging = true } }", 1)
+          gradle.write_text(text)
+          assert "useLegacyPackaging = true" in gradle.read_text(), "legacy packaging patch failed"
+          for manifest in pathlib.Path("android/build").rglob("AndroidManifest.xml"):
+              m = manifest.read_text()
+              if 'android:extractNativeLibs="false"' in m:
+                  manifest.write_text(m.replace('android:extractNativeLibs="false"', 'android:extractNativeLibs="true"'))
+          print("legacy packaging enabled: native libs will be compressed in APK")
+          PYEOF
+          grep -n "useLegacyPackaging" android/build/build.gradle
           printf "%s\\n" "4.3.stable" > android/.build_version
           test "$(cat android/.build_version)" = "4.3.stable"
       - name: Export signed release APK
@@ -95,6 +116,16 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs build/smart-thief-armv7.apk
           file build/smart-thief-arm64.apk build/smart-thief-armv7.apk
           du -h build/smart-thief-arm64.apk build/smart-thief-armv7.apk
+          python3 - <<'PYEOF'
+          import zipfile
+          for apk in ("build/smart-thief-arm64.apk", "build/smart-thief-armv7.apk"):
+              z = zipfile.ZipFile(apk)
+              for i in z.infolist():
+                  if i.filename.endswith(".so"):
+                      print(apk, i.filename, "raw", i.file_size, "stored", i.compress_size, "method", i.compress_type)
+                      assert i.compress_type != 0, "native lib not compressed in " + apk
+          print("native library compression verified")
+          PYEOF
           sha256sum build/smart-thief-arm64.apk build/smart-thief-armv7.apk
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
@@ -106,19 +137,20 @@ jobs:
       - name: Publish final public release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.0-test
-          name: Smart Thief v3.0.0 - Test Signed (ARM64 + ARMv7)
+          tag_name: v3.1.0-test
+          name: Smart Thief v3.1.0 - Test Signed (ARM64 + ARMv7)
           body: |
-            الإصدار v3.0.0 من لعبة Smart Thief — الآن لعبة 3D واقعية بمنظور الشخص الثالث، وبحجم أصغر بكثير.
-            نسخة اختبار Android موقّعة بمفتاح تجريبي مؤقت. لا تستخدم كتحديث للنسخ السابقة.
+            الإصدار v3.1.0 من لعبة Smart Thief — إصلاحات مهمة بعد تجربة الهاتف.
+            نسخة اختبار Android موقّعة بمفتاح تجريبي مؤقت. احذف النسخة السابقة قبل التثبيت.
             الحد الأدنى: Android 7.0 (API 24).
-            تم فصل المعماريات لتقليل الحجم: smart-thief-arm64.apk لأجهزة ARM64 و smart-thief-armv7.apk لأجهزة ARMv7 (32-bit).
+            حجم APK أصغر بكثير الآن (نحو 21MB بدل 63MB) بضغط مكتبة المحرك داخل الملف.
+            نسخة smart-thief-arm64.apk لأغلب الهواتف الحديثة، وsmart-thief-armv7.apk للأجهزة القديمة 32-bit.
 
-            الجديد في v3.0.0:
-            - عالم 3D كامل: حي ليلي بإضاءة قمر ومصابيح وظلال وضباب، بيوت تدخلها وغرف وأثاث ثلاثي الأبعاد.
-            - شخصيات مفصلية متحركة (لص وحراس بكشافات) ومخاريط رؤية وعدّاد كشف وكاميرات مراقبة دوّارة.
-            - كل الرسوميات مولّدة بالكود (خامات إجرائية) دون أي صور أو نماذج خارجية، فصار المشروع أصغر بنحو 75%.
-            - تحكم: عصا افتراضية يساراً، سحب يميناً للكاميرا، زرا سرقة واختباء. 20 مرحلة ونجوم وحفظ، عربي/إنجليزي.
+            الجديد في v3.1.0:
+            - إصلاح دخول البيت: كان جدار داخلي يسدّ فتحة الباب؛ الآن باب مزدوج واسع يفتح تلقائياً وعلامة ذهبية وسهم يرشدانك إليه.
+            - إصلاح عصا التحكم المعكوسة: الأعلى للأمام بعيداً عن الكاميرا، واليمين ليمين الشاشة، مع أسهم اتجاه على العصا وبوصلة هدف في الأعلى.
+            - واقعية أعلى: خامات طوب وألواح خشبية وقرميد، ستائر ومصاريع وصناديق زهور، سياج أبيض وبوابة، صندوق بريد، برك ماء تعكس الضوء، مدفأة مشتعلة، مروحة سقف دوّارة، لوحات، يراعات ودخان مدخنة.
+            - كل الرسوميات مولّدة بالكود دون أصول خارجية، فتبقى اللعبة خفيفة.
             هذه نسخة اختبار وليست إصداراً نهائياً للتوزيع.
           files: |
             build/smart-thief-arm64.apk

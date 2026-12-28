@@ -78,5 +78,81 @@ func _ready() -> void:
 			g._update_cameras(0.05)
 			g._update_doors(0.05)
 		check(true, "simulate level %d" % lv)
+	# ---- v3.1.0: joystick directions are screen-space correct ----
+	# For several camera yaws, project where each stick direction moves the
+	# player: up must go UP on screen (away from camera), right must go
+	# RIGHT on screen. This is the exact bug reported on the phone.
+	g._setup_level(1)
+	for yaw in [0.0, 0.25, 0.9, PI, -2.0, 2.7]:
+		g.cam_yaw = yaw
+		g.cam_pitch = 0.62
+		g.player_pos = Vector3(0, 0, 2)
+		g._update_camera(0.0)
+		await get_tree().process_frame
+		var base: Vector2 = g.camera.unproject_position(g.player_pos + Vector3(0, 1, 0))
+		var up_dir: Vector3 = g.input_direction(Vector2(0, -1))
+		var right_dir: Vector3 = g.input_direction(Vector2(1, 0))
+		var down_dir: Vector3 = g.input_direction(Vector2(0, 1))
+		var left_dir: Vector3 = g.input_direction(Vector2(-1, 0))
+		var up_px: Vector2 = g.camera.unproject_position(g.player_pos + Vector3(0, 1, 0) + up_dir * 3.0)
+		var right_px: Vector2 = g.camera.unproject_position(g.player_pos + Vector3(0, 1, 0) + right_dir * 3.0)
+		check(up_px.y < base.y - 5.0, "stick up = screen up yaw=%.2f" % yaw)
+		check(right_px.x > base.x + 5.0, "stick right = screen right yaw=%.2f" % yaw)
+		check(down_dir.is_equal_approx(-up_dir), "stick down opposite yaw=%.2f" % yaw)
+		check(left_dir.is_equal_approx(-right_dir), "stick left opposite yaw=%.2f" % yaw)
+		check(absf(up_dir.dot(right_dir)) < 0.01, "stick axes perpendicular yaw=%.2f" % yaw)
+	# default view: stick up heads toward the house (-Z), right heads +X
+	g.cam_yaw = 0.0
+	check(g.input_direction(Vector2(0, -1)).z < -0.99, "default stick up toward house")
+	check(g.input_direction(Vector2(1, 0)).x > 0.99, "default stick right is +X")
+	# ---- v3.1.0: physical walk street -> door -> rooms -> back out ----
+	# Steer with the real joystick path (_update_player + collision sliding),
+	# converting each waypoint direction into stick input for a fixed camera.
+	g._setup_level(1)
+	g.cam_yaw = 0.0
+	g.player_pos = Vector3(0, 0, 3.0)
+	var waypoints := [
+		Vector3(0, 0, -8.6),     # through the wide front door, into the house
+		Vector3(-3.8, 0, -10.4), # living room toward hall door
+		Vector3(-3.8, 0, -13.0), # through hall door
+		Vector3(-5.4, 0, -13.0), # along hall
+		Vector3(-5.4, 0, -16.4), # through bedroom door
+		Vector3(-5.4, 0, -13.0), # back to hall
+		Vector3(-3.8, 0, -13.0),
+		Vector3(-3.8, 0, -10.4),
+		Vector3(0, 0, -8.6),
+		Vector3(0, 0, 3.0),      # back out to the street
+	]
+	var look := Vector3(-sin(g.cam_yaw), 0, -cos(g.cam_yaw))
+	var rightv := Vector3(-look.z, 0, look.x)
+	for wi in range(waypoints.size()):
+		var target: Vector3 = waypoints[wi]
+		var reached := false
+		for frame in range(60 * 12):
+			var to: Vector3 = target - g.player_pos
+			to.y = 0
+			if to.length() < 0.45:
+				reached = true
+				break
+			var dirn := to.normalized()
+			# world direction -> stick vector (inverse of input_direction)
+			g.joy_id = 7
+			g.joy_vec = Vector2(dirn.dot(rightv), -dirn.dot(look))
+			g._update_player(1.0 / 60.0)
+			g._update_doors(1.0 / 60.0)
+		check(reached, "walk waypoint %d reached (pos=%s)" % [wi, str(g.player_pos)])
+		if wi == 0:
+			check(g._inside_house(g.player_pos), "player physically inside house")
+		if wi == 4:
+			check(g.player_pos.z < -15.0, "player physically in bedroom")
+	g.joy_id = -1
+	g.joy_vec = Vector2.ZERO
+	check(not g._inside_house(g.player_pos), "player walked back outside")
+	# spawn faces the house and is outside, marker points at the door
+	g._setup_level(1)
+	check(not g._inside_house(g.player_pos), "spawn outside")
+	check(g.objective_pos().z < -4.0, "objective is house door")
+	g.loot = g.loot_target
+	check(g.objective_pos().distance_to(g.CAR_POS) < 0.1, "objective switches to car")
 	print("TESTS: %d checks, %d failures" % [checks, failures])
 	get_tree().quit(1 if failures > 0 else 0)

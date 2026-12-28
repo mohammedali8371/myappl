@@ -1,5 +1,5 @@
 extends Node3D
-## Smart Thief v3.0.0 — realistic 3D house-burglary stealth, fully procedural.
+## Smart Thief v3.1.0 — realistic 3D house-burglary stealth, fully procedural.
 ## No image/model assets: every mesh, texture and character is generated in
 ## code, which keeps the project (and the APK) very small.
 ## Third-person camera (drag right side), virtual joystick (left side),
@@ -30,11 +30,11 @@ var stars := 0
 var searching := -1
 var search_progress := 0.0
 
-var player_pos := Vector3(-16, 0, 4)
+var player_pos := Vector3(-6.5, 0, 3.8)
 var player_yaw := 0.0
 var walk_phase := 0.0
 var moving := false
-var cam_yaw := 0.6
+var cam_yaw := 0.25
 var cam_pitch := 0.62
 
 var colliders: Array[Rect2] = []      # solid AABBs in XZ
@@ -45,6 +45,10 @@ var loots: Array = []                 # {pos, value, node, taken, label}
 var search_spots: Array = []          # {pos, value, node, done}
 var doors: Array = []                 # {node, pos, open}
 var roof_nodes: Array = []
+var objective_marker: Node3D
+var objective_arrow: MeshInstance3D
+var fan_node: Node3D
+var fireplace_light: OmniLight3D
 var player_node: Node3D
 var player_parts := {}
 var camera: Camera3D
@@ -181,6 +185,92 @@ func _tile_tex(base: Color, cells: int = 4, size: int = 128) -> ImageTexture:
 			img.set_pixel(x, y, c)
 	return ImageTexture.create_from_image(img)
 
+func _brick_tex(base: Color, size: int = 128) -> ImageTexture:
+	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
+	var noise := FastNoiseLite.new()
+	noise.seed = 41
+	noise.frequency = 0.12
+	var bh := 16
+	var bw := 42
+	for y in range(size):
+		for x in range(size):
+			var row := y / bh
+			var offset := (row % 2) * (bw / 2)
+			var n := noise.get_noise_2d(float(x), float(y)) * 0.5 + 0.5
+			var c := base.lerp(base.lightened(0.4), n * 0.5)
+			if y % bh < 3 or (x + offset) % bw < 3:
+				c = Color("#b8ab98")
+			img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
+
+func _siding_tex(base: Color, size: int = 128) -> ImageTexture:
+	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
+	var noise := FastNoiseLite.new()
+	noise.seed = 23
+	noise.frequency = 0.07
+	for y in range(size):
+		for x in range(size):
+			var n := noise.get_noise_2d(float(x), float(y)) * 0.5 + 0.5
+			var c := base.lerp(base.lightened(0.3), n * 0.35)
+			var band := y % 18
+			if band < 2:
+				c = base.darkened(0.42)
+			elif band < 5:
+				c = c.lightened(0.12)
+			img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
+
+func _shingle_tex(base: Color, size: int = 128) -> ImageTexture:
+	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
+	var noise := FastNoiseLite.new()
+	noise.seed = 53
+	noise.frequency = 0.15
+	var rh := 20
+	var sw := 30
+	for y in range(size):
+		for x in range(size):
+			var row := y / rh
+			var offset := (row % 2) * (sw / 2)
+			var n := noise.get_noise_2d(float(x), float(y)) * 0.5 + 0.5
+			var c := base.lerp(base.lightened(0.45), n * 0.55)
+			if y % rh < 3 or (x + offset) % sw < 2:
+				c = base.darkened(0.5)
+			img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
+
+func _slab_tex(base: Color, size: int = 128) -> ImageTexture:
+	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
+	var noise := FastNoiseLite.new()
+	noise.seed = 67
+	noise.frequency = 0.18
+	for y in range(size):
+		for x in range(size):
+			var n := noise.get_noise_2d(float(x), float(y)) * 0.5 + 0.5
+			var c := base.lerp(base.lightened(0.35), n * 0.4)
+			if x % 64 < 3 or y % 64 < 3:
+				c = base.darkened(0.45)
+			img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
+
+func _rug_tex(base: Color, size: int = 128) -> ImageTexture:
+	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
+	var noise := FastNoiseLite.new()
+	noise.seed = 71
+	noise.frequency = 0.25
+	for y in range(size):
+		for x in range(size):
+			var n := noise.get_noise_2d(float(x), float(y)) * 0.5 + 0.5
+			var c := base.lerp(base.lightened(0.35), n * 0.4)
+			var edge := mini(mini(x, size - 1 - x), mini(y, size - 1 - y))
+			if edge < 7:
+				c = Color("#c9a45b")
+			elif edge < 13:
+				c = base.darkened(0.35)
+			elif (x / 16 + y / 16) % 2 == 0 and edge > 24:
+				c = c.lightened(0.1)
+			img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
+
 func _mat(name: String, color: Color, rough: float = 0.9, metal: float = 0.0,
 		tex: Texture2D = null, uv_scale: float = 1.0, emission: Color = Color(0, 0, 0), e_energy: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -253,6 +343,27 @@ func _make_materials() -> void:
 	mats["cone"].transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mats["cone"].shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mats["cone"].cull_mode = BaseMaterial3D.CULL_DISABLED
+	_mat("brick", Color.WHITE, 0.94, 0, _brick_tex(Color("#8a4a3a")), 3)
+	_mat("siding_blue", Color.WHITE, 0.92, 0, _siding_tex(Color("#7e97a8")), 3)
+	_mat("siding_cream", Color.WHITE, 0.92, 0, _siding_tex(Color("#c9b18c")), 3)
+	_mat("shingle", Color.WHITE, 0.95, 0, _shingle_tex(Color("#5d4038")), 5)
+	_mat("slab", Color.WHITE, 0.95, 0, _slab_tex(Color("#848b92")), 10)
+	_mat("rug", Color.WHITE, 1.0, 0, _rug_tex(Color("#7a2e3a")), 1)
+	_mat("curtain", Color("#e8dcc4"), 0.98)
+	_mat("shutter", Color("#33523f"), 0.9)
+	_mat("puddle", Color("#16222e"), 0.05, 0.85)
+	_mat("painting1", Color("#3d6e8c"), 0.85, 0, _noise_tex(Color("#2e5a78"), 0.7, 128, 0.04, 83), 1)
+	_mat("painting2", Color("#a8643c"), 0.85, 0, _noise_tex(Color("#8c4f2e"), 0.7, 128, 0.04, 89), 1)
+	_mat("fire", Color("#ff9a3c"), 0.6, 0, null, 1, Color("#ff6a00"), 3.2)
+	_mat("flower_red", Color("#c94f5e"), 0.9, 0, null, 1, Color("#5e1a24"), 0.4)
+	_mat("flower_yellow", Color("#e8c95a"), 0.9, 0, null, 1, Color("#6e5510"), 0.4)
+	_mat("marker_gold", Color("#ffd24d"), 0.4, 0, null, 1, Color("#ffb400"), 2.6)
+	_mat("beam", Color(1, 0.78, 0.25, 0.13), 1.0)
+	mats["beam"].transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mats["beam"].shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mats["beam"].cull_mode = BaseMaterial3D.CULL_DISABLED
+	_mat("glass", Color(0.65, 0.85, 0.95, 0.28), 0.1, 0.3)
+	mats["glass"].transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_mat("cone_cam", Color(1, 0.6, 0.15, 0.08), 1.0)
 	mats["cone_cam"].transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mats["cone_cam"].shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -302,6 +413,20 @@ func _build_environment() -> void:
 	moon_mesh.position = Vector3(-70, 62, -110)
 	moon_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(moon_mesh)
+	# moon halo
+	var halo := MeshInstance3D.new()
+	var hm := SphereMesh.new()
+	hm.radius = 5.2
+	hm.height = 10.4
+	halo.mesh = hm
+	var halo_mat := StandardMaterial3D.new()
+	halo_mat.albedo_color = Color(0.75, 0.85, 1.0, 0.10)
+	halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	halo.material_override = halo_mat
+	halo.position = moon_mesh.position
+	halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(halo)
 
 # ------------------------------------------------------------- builders
 func _box(parent: Node, pos: Vector3, size: Vector3, mat_name: String, solid := false,
@@ -376,14 +501,22 @@ func _build_world() -> void:
 	# ground layers
 	_box(world, Vector3(0, -0.06, -4), Vector3(96, 0.12, 56), "grass")
 	_box(world, Vector3(0, -0.03, 10.5), Vector3(96, 0.1, 9), "asphalt")      # street
-	_box(world, Vector3(0, -0.01, 4.6), Vector3(96, 0.08, 3), "concrete")     # sidewalk
-	_box(world, Vector3(0, -0.01, 16.4), Vector3(96, 0.08, 3), "concrete")
+	_box(world, Vector3(0, -0.01, 4.6), Vector3(96, 0.08, 3), "slab")         # sidewalk
+	_box(world, Vector3(0, -0.01, 16.4), Vector3(96, 0.08, 3), "slab")
 	for x in range(-44, 46, 4): # lane dashes
 		_box(world, Vector3(x, 0.03, 10.5), Vector3(1.8, 0.02, 0.22), "white")
 	# path to target house door
-	_box(world, Vector3(0, 0.02, -1.2), Vector3(2.4, 0.05, 9), "concrete")
-	_build_house_exterior(-27, "wall_ext2", "car_blue")
-	_build_house_exterior(27, "wall_ext", "car_red")
+	_box(world, Vector3(0, 0.02, -1.2), Vector3(2.8, 0.05, 9), "slab")
+	# curbs, crosswalk, puddles, manhole (wet night street)
+	_box(world, Vector3(0, 0.07, 6.05), Vector3(96, 0.16, 0.28), "concrete")
+	_box(world, Vector3(0, 0.07, 14.95), Vector3(96, 0.16, 0.28), "concrete")
+	for i in range(6):
+		_box(world, Vector3(-8.5, 0.03, 7.4 + i * 1.25), Vector3(2.2, 0.015, 0.55), "concrete")
+	for pp in [Vector3(-11, 0.04, 9.2), Vector3(6.5, 0.04, 12.6), Vector3(16, 0.04, 8.6), Vector3(-20, 0.04, 12.2)]:
+		_cyl(world, pp, 1.25, 0.025, "puddle")
+	_cyl(world, Vector3(3.5, 0.04, 10.8), 0.55, 0.03, "metal")
+	_build_house_exterior(-27, "siding_blue", "car_blue")
+	_build_house_exterior(27, "siding_cream", "car_red")
 	_build_target_house()
 	_build_street_props()
 	_build_car(CAR_POS, 0.0, "car_escape", true)
@@ -391,6 +524,61 @@ func _build_world() -> void:
 	_build_car(Vector3(33, 0, 12.8), PI, "car_blue", false)
 	# escape marker light
 	_omni(CAR_POS + Vector3(0, 2.2, 0), Color("#ffd98a"), 0.9, 7.0)
+	_build_particles()
+
+func _build_particles() -> void:
+	# fireflies drifting over the yards
+	var flies := GPUParticles3D.new()
+	flies.amount = 42
+	flies.lifetime = 7.0
+	flies.position = Vector3(0, 1.4, -1)
+	var fm := ParticleProcessMaterial.new()
+	fm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	fm.emission_box_extents = Vector3(20, 1.1, 6)
+	fm.direction = Vector3(0, 1, 0)
+	fm.spread = 180.0
+	fm.initial_velocity_min = 0.12
+	fm.initial_velocity_max = 0.4
+	fm.gravity = Vector3.ZERO
+	fm.scale_min = 0.5
+	fm.scale_max = 1.0
+	flies.process_material = fm
+	var fly_mesh := SphereMesh.new()
+	fly_mesh.radius = 0.045
+	fly_mesh.height = 0.09
+	var fly_mat := StandardMaterial3D.new()
+	fly_mat.albedo_color = Color("#ffe9a8")
+	fly_mat.emission_enabled = true
+	fly_mat.emission = Color("#ffcf5e")
+	fly_mat.emission_energy_multiplier = 3.0
+	fly_mesh.material = fly_mat
+	flies.draw_pass_1 = fly_mesh
+	world.add_child(flies)
+	# chimney smoke
+	var smoke := GPUParticles3D.new()
+	smoke.amount = 26
+	smoke.lifetime = 4.5
+	smoke.position = Vector3(6, 7.6, -16)
+	var sm2 := ParticleProcessMaterial.new()
+	sm2.direction = Vector3(0.25, 1, 0)
+	sm2.spread = 14.0
+	sm2.initial_velocity_min = 0.7
+	sm2.initial_velocity_max = 1.2
+	sm2.gravity = Vector3(0.15, 0.35, 0)
+	sm2.scale_min = 0.7
+	sm2.scale_max = 1.8
+	sm2.color = Color(0.75, 0.78, 0.85, 0.32)
+	smoke.process_material = sm2
+	var smoke_mesh := SphereMesh.new()
+	smoke_mesh.radius = 0.34
+	smoke_mesh.height = 0.68
+	var smoke_mat := StandardMaterial3D.new()
+	smoke_mat.albedo_color = Color(0.75, 0.78, 0.85, 0.30)
+	smoke_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smoke_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smoke_mesh.material = smoke_mat
+	smoke.draw_pass_1 = smoke_mesh
+	world.add_child(smoke)
 
 func _build_house_exterior(cx: float, wall_mat: String, _car: String) -> void:
 	var w := 17.0
@@ -402,15 +590,26 @@ func _build_house_exterior(cx: float, wall_mat: String, _car: String) -> void:
 	var roof := MeshInstance3D.new()
 	var prism := PrismMesh.new()
 	prism.size = Vector3(w + 1.2, 2.6, d + 1.2)
-	prism.material = mats["roof"]
+	prism.material = mats["shingle"]
 	roof.mesh = prism
 	roof.position = Vector3(cx, h + 1.3, cz)
 	world.add_child(roof)
-	# door + windows (lit)
-	_box(world, Vector3(cx, 1.25, cz + d * 0.5 + 0.06), Vector3(1.3, 2.5, 0.12), "wood_dark")
+	# brick base band
+	_box(world, Vector3(cx, 0.45, cz + d * 0.5 + 0.05), Vector3(w, 0.9, 0.1), "brick")
+	# door (locked neighbour house, dim) + windows with curtains/shutters
+	_box(world, Vector3(cx, 1.25, cz + d * 0.5 + 0.06), Vector3(1.3, 2.5, 0.12), "black")
+	_box(world, Vector3(cx, 2.75, cz + d * 0.5 + 0.06), Vector3(1.7, 0.16, 0.14), "white")
 	for dx in [-5.5, -2.8, 2.8, 5.5]:
-		_box(world, Vector3(cx + dx, 2.2, cz + d * 0.5 + 0.06), Vector3(1.5, 1.5, 0.1), "window_lit")
 		_box(world, Vector3(cx + dx, 2.2, cz + d * 0.5 + 0.02), Vector3(1.7, 1.7, 0.06), "white")
+		_box(world, Vector3(cx + dx, 2.2, cz + d * 0.5 + 0.06), Vector3(1.5, 1.5, 0.1), "window_lit" if dx < 0 else "window_dark")
+		_box(world, Vector3(cx + dx - 0.52, 2.2, cz + d * 0.5 + 0.1), Vector3(0.42, 1.5, 0.05), "curtain")
+		_box(world, Vector3(cx + dx - 1.12, 2.2, cz + d * 0.5 + 0.05), Vector3(0.42, 1.66, 0.07), "shutter")
+		_box(world, Vector3(cx + dx + 1.12, 2.2, cz + d * 0.5 + 0.05), Vector3(0.42, 1.66, 0.07), "shutter")
+	# garage + driveway
+	_box(world, Vector3(cx + (7.5 if cx < 0 else -7.5), 1.35, cz + d * 0.5 + 0.07), Vector3(3.4, 2.7, 0.12), "metal")
+	for gy in range(4):
+		_box(world, Vector3(cx + (7.5 if cx < 0 else -7.5), 0.45 + gy * 0.62, cz + d * 0.5 + 0.14), Vector3(3.4, 0.07, 0.04), "black")
+	_box(world, Vector3(cx + (7.5 if cx < 0 else -7.5), 0.02, -2.6), Vector3(3.8, 0.05, 7.2), "concrete")
 	_omni(Vector3(cx, 2.6, cz + d * 0.5 + 1.6), Color("#ffca7a"), 0.7, 8.0)
 	_tree(Vector3(cx - 10.5, 0, -3))
 	_tree(Vector3(cx + 10.5, 0, -3))
@@ -427,12 +626,53 @@ func _build_street_props() -> void:
 		_box(world, Vector3(x, 4.85, 6.3), Vector3(0.16, 0.14, 1.5), "metal")
 		_sphere(world, Vector3(x, 4.75, 6.95), 0.24, "lamp_glow")
 		_omni(Vector3(x, 4.6, 6.95), Color("#ffc98a"), 1.15, 13.0)
+		var beam := MeshInstance3D.new()
+		var bcm := CylinderMesh.new()
+		bcm.top_radius = 0.35
+		bcm.bottom_radius = 2.6
+		bcm.height = 4.6
+		bcm.radial_segments = 18
+		bcm.material = mats["beam"]
+		beam.mesh = bcm
+		beam.position = Vector3(x, 2.45, 6.95)
+		beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		world.add_child(beam)
 	for pos in [Vector3(-13, 0, -2), Vector3(13, 0, -2), Vector3(-38, 0, 2), Vector3(40, 0, 2), Vector3(-18, 0, 17.5), Vector3(24, 0, 17.5)]:
 		_tree(pos)
-	# hedges around target yard
+	# hedges around target yard (wide gate gap at the path)
 	for x in range(-11, 12, 2):
-		if abs(x) > 2:
+		if abs(x) > 3:
 			_sphere(world, Vector3(x, 0.55, -2.2), 0.85, "leaf2", 0.75)
+	# white picket fence with an open gate at the path
+	for x in range(-12, 13):
+		if abs(x) < 2:
+			continue
+		_box(world, Vector3(float(x), 0.5, -1.4), Vector3(0.14, 1.0, 0.06), "white")
+		_box(world, Vector3(float(x), 1.06, -1.4), Vector3(0.18, 0.14, 0.08), "white")
+	_box(world, Vector3(-7, 0.72, -1.44), Vector3(10, 0.1, 0.05), "white")
+	_box(world, Vector3(7, 0.72, -1.44), Vector3(10, 0.1, 0.05), "white")
+	# mailbox + bins by the gate
+	_cyl(world, Vector3(2.6, 0.55, -0.9), 0.07, 1.1, "wood_dark", true)
+	_box(world, Vector3(2.6, 1.28, -0.9), Vector3(0.62, 0.42, 0.45), "car_blue", true)
+	_box(world, Vector3(2.95, 1.42, -0.9), Vector3(0.06, 0.3, 0.1), "car_red")
+	_cyl(world, Vector3(-3.1, 0.55, -0.8), 0.42, 1.1, "shutter", true)
+	_cyl(world, Vector3(-3.1, 1.14, -0.8), 0.46, 0.09, "black")
+	# glowing path lights guiding to the target door
+	for pz in [1.8, -0.6, -3.0]:
+		for px in [-1.9, 1.9]:
+			_cyl(world, Vector3(px, 0.28, pz), 0.06, 0.56, "black")
+			_sphere(world, Vector3(px, 0.66, pz), 0.14, "lamp_glow")
+	# grass tufts + flowers scattered in yards (deterministic)
+	var scatter := RandomNumberGenerator.new()
+	scatter.seed = 999
+	for i in range(150):
+		var gx := scatter.randf_range(-42.0, 42.0)
+		var gz := scatter.randf_range(-5.5, 3.0)
+		if absf(gx) < 2.2 and gz > -6.0:
+			continue
+		_cyl(world, Vector3(gx, 0.16, gz), 0.13, 0.34, "leaf2" if i % 3 else "leaf")
+		if i % 6 == 0:
+			_sphere(world, Vector3(gx + 0.25, 0.3, gz + 0.2), 0.09, "flower_red" if i % 12 else "flower_yellow")
 	# fence posts far side
 	for x in range(-44, 46, 4):
 		_box(world, Vector3(x, 0.7, 18.6), Vector3(0.14, 1.4, 0.14), "wood_dark")
@@ -453,6 +693,11 @@ func _build_car(pos: Vector3, rot_y: float, mat_name: String, escape: bool) -> v
 	_box(car, Vector3(2.32, 0.72, 0.6), Vector3(0.08, 0.28, 0.55), "lamp_glow")
 	_box(car, Vector3(-2.32, 0.72, -0.6), Vector3(0.08, 0.24, 0.5), "car_red")
 	_box(car, Vector3(-2.32, 0.72, 0.6), Vector3(0.08, 0.24, 0.5), "car_red")
+	_box(car, Vector3(0.95, 1.32, -1.05), Vector3(0.3, 0.2, 0.1), mat_name)  # mirrors
+	_box(car, Vector3(0.95, 1.32, 1.05), Vector3(0.3, 0.2, 0.1), mat_name)
+	_box(car, Vector3(-2.34, 0.55, 0), Vector3(0.05, 0.3, 0.85), "white")    # plate
+	_box(car, Vector3(0.35, 0.78, -0.99), Vector3(0.5, 0.07, 0.04), "chrome")
+	_box(car, Vector3(0.35, 0.78, 0.99), Vector3(0.5, 0.07, 0.04), "chrome")
 	if escape:
 		var spot := SpotLight3D.new()
 		spot.position = Vector3(2.4, 0.8, 0)
@@ -473,36 +718,59 @@ func _build_target_house() -> void:
 	_box(world, Vector3(-5.5, 0.03, -17), Vector3(7, 0.07, 6), "carpet")     # bedroom
 	_box(world, Vector3(0.25, 0.03, -17), Vector3(4.5, 0.07, 6), "marble")   # bath
 	_box(world, Vector3(5.75, 0.03, -17), Vector3(6.5, 0.07, 6), "wood_floor")# study
-	# outer walls (front has door gap x -1..1)
-	_wall(-9, -6, -1, -6, h, "wall_ext")
-	_wall(1, -6, 9, -6, h, "wall_ext")
-	_wall(-9, -20, 9, -20, h, "wall_ext")
-	_wall(-9, -20, -9, -6, h, "wall_ext")
-	_wall(9, -20, 9, -6, h, "wall_ext")
+	# outer walls (front has a WIDE door gap x -1.4..1.4 so entry is easy)
+	_wall(-9, -6, -1.4, -6, h, "siding_cream")
+	_wall(1.4, -6, 9, -6, h, "siding_cream")
+	# brick base band + corner trim on the front
+	_box(world, Vector3(-5.2, 0.45, -5.8), Vector3(7.6, 0.9, 0.12), "brick")
+	_box(world, Vector3(5.2, 0.45, -5.8), Vector3(7.6, 0.9, 0.12), "brick")
+	_box(world, Vector3(-8.95, h * 0.5, -5.8), Vector3(0.28, h, 0.14), "white")
+	_box(world, Vector3(8.95, h * 0.5, -5.8), Vector3(0.28, h, 0.14), "white")
+	_wall(-9, -20, 9, -20, h, "siding_cream")
+	_wall(-9, -20, -9, -6, h, "siding_cream")
+	_wall(9, -20, 9, -6, h, "siding_cream")
 	# interior partitions with door gaps
-	_wall(0, -12, 0, -9.6, h, "wall_in")          # living|kitchen
-	_wall(0, -8.0, 0, -7.4, h, "wall_in")
-	_wall(-9, -12, -4.6, -12, h, "wall_accent")   # living|hall gap -4.6..-3
-	_wall(-3.0, -12, 9, -12, h, "wall_in")
-	_wall(-9, -14, -6.2, -14, h, "wall_in")       # bedroom|hall gap -6.2..-4.6
-	_wall(-4.6, -14, -0.6, -14, h, "wall_in")     # bath gap -0.6..1
-	_wall(1.0, -14, 4.6, -14, h, "wall_in")       # study gap 4.6..6.2
-	_wall(6.2, -14, 9, -14, h, "wall_in")
+	_wall(0, -12, 0, -10, h, "wall_in")           # living|kitchen, door gap z -10..-8
+	# NOTE: no partition segment from z=-8 to the front wall. In v3.0.0 a
+	# stub wall at x=0 ended right in the middle of the front doorway and
+	# sealed it shut (player radius left zero clearance) — the entry bug.
+	# The front area is an open entry foyer instead.
+	_wall(-9, -12, -4.8, -12, h, "wall_accent")   # living|hall gap -4.8..-2.8
+	_wall(-2.8, -12, 9, -12, h, "wall_in")
+	_wall(-9, -14, -6.4, -14, h, "wall_in")       # bedroom|hall gap -6.4..-4.4
+	_wall(-4.4, -14, -0.8, -14, h, "wall_in")     # bath gap -0.8..1.2
+	_wall(1.2, -14, 4.4, -14, h, "wall_in")       # study gap 4.4..6.4
+	_wall(6.4, -14, 9, -14, h, "wall_in")
 	_wall(-2, -20, -2, -14, h, "wall_in")
 	_wall(2.5, -20, 2.5, -14, h, "wall_in")
-	# front door (opens near player)
-	_add_door(Vector3(-1, 0, -6), 0.0)
-	_add_door(Vector3(0, 0, -9.6), PI / 2)
-	_add_door(Vector3(-4.6, 0, -12), 0.0)
-	_add_door(Vector3(-6.2, 0, -14), 0.0)
-	_add_door(Vector3(-0.6, 0, -14), 0.0)
-	_add_door(Vector3(4.6, 0, -14), 0.0)
+	# wide double doors everywhere (auto-open, NO collision, easy entry)
+	_add_double_door(Vector3(0, 0, -6), 0.0, 1.4)          # front door
+	_add_double_door(Vector3(0, 0, -9), PI / 2, 1.0)       # living|kitchen
+	_add_double_door(Vector3(-3.8, 0, -12), 0.0, 1.0)      # living|hall
+	_add_double_door(Vector3(-5.4, 0, -14), 0.0, 1.0)      # bedroom
+	_add_double_door(Vector3(0.2, 0, -14), 0.0, 1.0)       # bath
+	_add_double_door(Vector3(5.4, 0, -14), 0.0, 1.0)       # study
+	# glowing golden frame around the target front door + house number + mat
+	_box(world, Vector3(-1.52, 1.45, -5.78), Vector3(0.18, 2.9, 0.14), "marker_gold")
+	_box(world, Vector3(1.52, 1.45, -5.78), Vector3(0.18, 2.9, 0.14), "marker_gold")
+	_box(world, Vector3(0, 2.95, -5.78), Vector3(3.2, 0.18, 0.14), "marker_gold")
+	_box(world, Vector3(2.15, 2.3, -5.76), Vector3(0.62, 0.42, 0.08), "black")
+	_box(world, Vector3(2.15, 2.3, -5.7), Vector3(0.44, 0.26, 0.05), "marker_gold")
+	_box(world, Vector3(0, 0.27, -5.1), Vector3(2.2, 0.06, 0.95), "sofa2")
+	_build_objective_marker()
 	# windows on front + sides (emissive, framed)
 	for dx in [-6.0, -3.4, 3.4, 6.0]:
 		_box(world, Vector3(dx, 2.0, -5.8), Vector3(1.7, 1.7, 0.1), "white")
 		_box(world, Vector3(dx, 2.0, -5.74), Vector3(1.5, 1.5, 0.08), "window_lit")
 		_box(world, Vector3(dx, 2.0, -5.7), Vector3(0.08, 1.5, 0.06), "white")
 		_box(world, Vector3(dx, 2.0, -5.7), Vector3(1.5, 0.08, 0.06), "white")
+		_box(world, Vector3(dx - 0.55, 2.0, -5.66), Vector3(0.4, 1.5, 0.05), "curtain")
+		_box(world, Vector3(dx + 0.55, 2.0, -5.66), Vector3(0.4, 1.5, 0.05), "curtain")
+		_box(world, Vector3(dx - 1.12, 2.0, -5.76), Vector3(0.42, 1.66, 0.07), "shutter")
+		_box(world, Vector3(dx + 1.12, 2.0, -5.76), Vector3(0.42, 1.66, 0.07), "shutter")
+		_box(world, Vector3(dx, 1.06, -5.62), Vector3(1.7, 0.24, 0.34), "brick") # flower box
+		_sphere(world, Vector3(dx - 0.45, 1.3, -5.58), 0.17, "flower_red", 0.8)
+		_sphere(world, Vector3(dx + 0.4, 1.3, -5.58), 0.17, "flower_yellow", 0.8)
 	for dz in [-16.5, -9.5]:
 		_box(world, Vector3(-9.2, 2.0, dz), Vector3(0.1, 1.5, 1.6), "window_lit")
 		_box(world, Vector3(9.2, 2.0, dz), Vector3(0.1, 1.5, 1.6), "window_lit")
@@ -511,18 +779,22 @@ func _build_target_house() -> void:
 	_box(world, Vector3(0, 3.15, -4.6), Vector3(4.8, 0.18, 3.0), "roof")
 	for dx in [-2.1, 2.1]:
 		_cyl(world, Vector3(dx, 1.6, -3.6), 0.11, 3.0, "white", true)
+	_box(world, Vector3(-3.4, 0.5, -5.2), Vector3(1.9, 0.16, 0.62), "wood_dark", true) # porch bench
+	_box(world, Vector3(-3.4, 0.95, -5.48), Vector3(1.9, 0.75, 0.12), "wood_dark")
+	_cyl(world, Vector3(3.3, 0.42, -5.1), 0.4, 0.84, "brick", true)                    # planter
+	_sphere(world, Vector3(3.3, 1.15, -5.1), 0.52, "leaf2", 1.1)
 	_sphere(world, Vector3(1.7, 2.7, -5.6), 0.17, "lamp_glow")
 	_omni(Vector3(1.7, 2.7, -5.2), Color("#ffca7a"), 1.0, 7.0)
 	# roof (hidden while player inside so camera can see)
 	var roof := MeshInstance3D.new()
 	var prism := PrismMesh.new()
 	prism.size = Vector3(19.6, 3.0, 15.6)
-	prism.material = mats["roof"]
+	prism.material = mats["shingle"]
 	roof.mesh = prism
 	roof.position = Vector3(0, h + 1.5, -13)
 	world.add_child(roof)
 	roof_nodes.append(roof)
-	var chimney := _box(world, Vector3(6, h + 2.2, -16), Vector3(0.9, 2.4, 0.9), "car_red")
+	var chimney := _box(world, Vector3(6, h + 2.2, -16), Vector3(0.9, 2.4, 0.9), "brick")
 	roof_nodes.append(chimney)
 	_build_furniture()
 	# interior warm lights
@@ -536,15 +808,87 @@ func _build_target_house() -> void:
 		_cyl(world, p + Vector3(0, 0.12, 0), 0.05, 0.25, "metal")
 		_sphere(world, p, 0.3, "lamp_glow", 0.65)
 
-func _add_door(hinge: Vector3, base_rot: float) -> void:
+func _add_door(hinge: Vector3, base_rot: float, width := 1.0, flip := 1.0) -> void:
+	# Door panels have NO collider at all: they can never block entry.
 	var pivot := Node3D.new()
 	pivot.position = hinge
 	pivot.rotation.y = base_rot
 	world.add_child(pivot)
-	_box(pivot, Vector3(0.8, 1.3, 0), Vector3(1.6, 2.6, 0.1), "wood_dark")
-	_box(pivot, Vector3(0.8, 1.75, 0.07), Vector3(1.1, 1.1, 0.05), "window_dark")
-	_sphere(pivot, Vector3(1.42, 1.25, 0.12), 0.07, "gold")
-	doors.append({"node": pivot, "pos": hinge + Vector3(0.8, 0, 0).rotated(Vector3.UP, base_rot), "base": base_rot, "open": 0.0})
+	_box(pivot, Vector3(width * 0.5 * flip, 1.32, 0), Vector3(width, 2.64, 0.09), "wood_dark")
+	_box(pivot, Vector3(width * 0.5 * flip, 1.85, 0.06), Vector3(width * 0.62, 1.0, 0.04), "window_dark")
+	_box(pivot, Vector3(width * 0.5 * flip, 0.62, 0.06), Vector3(width * 0.62, 0.85, 0.04), "wood_light")
+	_sphere(pivot, Vector3(width * 0.88 * flip, 1.25, 0.11), 0.07, "gold")
+	var centre := hinge + Vector3(width * 0.5 * flip, 0, 0).rotated(Vector3.UP, base_rot)
+	doors.append({"node": pivot, "pos": centre, "base": base_rot, "open": 0.0, "flip": flip})
+
+func _add_double_door(centre: Vector3, base_rot: float, half_width: float) -> void:
+	var side := Vector3(half_width, 0, 0).rotated(Vector3.UP, base_rot)
+	_add_door(centre - side, base_rot, half_width, 1.0)
+	_add_door(centre + side, base_rot, half_width, -1.0)
+
+func _build_objective_marker() -> void:
+	# Golden ring + light beam + bouncing arrow over the target (door, then car)
+	objective_marker = Node3D.new()
+	world.add_child(objective_marker)
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.95
+	torus.outer_radius = 1.18
+	torus.rings = 28
+	torus.ring_segments = 8
+	torus.material = mats["marker_gold"]
+	ring.mesh = torus
+	ring.position.y = 0.09
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	objective_marker.add_child(ring)
+	var beam := MeshInstance3D.new()
+	var bcm := CylinderMesh.new()
+	bcm.top_radius = 0.5
+	bcm.bottom_radius = 0.95
+	bcm.height = 8.0
+	bcm.radial_segments = 20
+	bcm.material = mats["beam"]
+	beam.mesh = bcm
+	beam.position.y = 4.0
+	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	objective_marker.add_child(beam)
+	objective_arrow = MeshInstance3D.new()
+	var acm := CylinderMesh.new()
+	acm.top_radius = 0.0
+	acm.bottom_radius = 0.5
+	acm.height = 1.1
+	acm.radial_segments = 4
+	acm.material = mats["marker_gold"]
+	objective_arrow.mesh = acm
+	objective_arrow.rotation.x = PI
+	objective_arrow.position.y = 3.6
+	objective_arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	objective_marker.add_child(objective_arrow)
+	objective_marker.position = Vector3(0, 0, -4.4)
+
+func objective_pos() -> Vector3:
+	# Where the player should go next: house door, nearest loot inside,
+	# then the escape car once the target is met.
+	if loot >= loot_target:
+		return CAR_POS
+	if _inside_house(player_pos):
+		var best := Vector3(0, 0, -5.2)
+		var best_d := 1e9
+		for l in loots:
+			if not l["taken"]:
+				var lp := Vector3(l["pos"].x, 0, l["pos"].z)
+				var d := player_pos.distance_to(lp)
+				if d < best_d:
+					best_d = d
+					best = lp
+		for sp in search_spots:
+			if not sp["done"]:
+				var d2 := player_pos.distance_to(sp["pos"])
+				if d2 < best_d:
+					best_d = d2
+					best = sp["pos"]
+		return best
+	return Vector3(0, 0, -5.2)
 
 func _build_furniture() -> void:
 	# LIVING ROOM
@@ -553,11 +897,40 @@ func _build_furniture() -> void:
 	_box(world, Vector3(-5.2, 0.42, -8.2), Vector3(0.5, 0.16, 0.35), "car_red")
 	_box(world, Vector3(-2.2, 0.75, -8.2), Vector3(0.5, 1.5, 2.6), "wood_dark", true)    # TV stand
 	_box(world, Vector3(-2.42, 1.55, -8.2), Vector3(0.1, 1.25, 2.3), "screen")
-	_box(world, Vector3(-4.5, 0.04, -8.2), Vector3(3.6, 0.05, 3.2), "carpet")
+	_box(world, Vector3(-4.5, 0.04, -8.2), Vector3(3.9, 0.05, 3.4), "rug")
 	_bookshelf(Vector3(-8.55, 0, -10.8), PI / 2)
 	_armchair(Vector3(-6.8, 0, -10.9), PI / 2 + 0.5, "sofa2")
 	_floor_lamp(Vector3(-8.2, 0, -6.9))
 	_plant(Vector3(-1.2, 0, -11.3))
+	# fireplace with flickering fire on the west wall
+	_box(world, Vector3(-8.55, 0.85, -8.2), Vector3(0.75, 1.7, 2.2), "brick", true)
+	_box(world, Vector3(-8.12, 0.62, -8.2), Vector3(0.14, 0.95, 1.25), "black")
+	_box(world, Vector3(-8.02, 0.42, -8.2), Vector3(0.1, 0.55, 0.9), "fire")
+	_box(world, Vector3(-8.45, 1.82, -8.2), Vector3(0.95, 0.14, 2.5), "wood_dark")
+	fireplace_light = OmniLight3D.new()
+	fireplace_light.position = Vector3(-7.5, 0.9, -8.2)
+	fireplace_light.light_color = Color("#ff9a4d")
+	fireplace_light.light_energy = 0.9
+	fireplace_light.omni_range = 6.0
+	world.add_child(fireplace_light)
+	# paintings + wall clock
+	_painting(Vector3(-4.5, 2.05, -11.8), 0.0, "painting1")
+	_painting(Vector3(8.8, 2.05, -9), -PI / 2, "painting2")
+	_painting(Vector3(-5.5, 2.05, -19.8), 0.0, "painting2")
+	_cyl(world, Vector3(2.2, 2.5, -11.82), 0.42, 0.08, "white", false, Vector3(PI / 2, 0, 0))
+	_box(world, Vector3(2.2, 2.62, -11.76), Vector3(0.05, 0.3, 0.04), "black")
+	_box(world, Vector3(2.32, 2.5, -11.76), Vector3(0.26, 0.05, 0.04), "black")
+	# rotating ceiling fan in the living room
+	fan_node = Node3D.new()
+	fan_node.position = Vector3(-4.5, 3.05, -8.6)
+	world.add_child(fan_node)
+	_cyl(fan_node, Vector3(0, 0.2, 0), 0.05, 0.4, "metal")
+	for i in range(4):
+		var holder := Node3D.new()
+		holder.rotation.y = i * PI / 2.0
+		fan_node.add_child(holder)
+		_box(holder, Vector3(0.85, 0, 0), Vector3(1.5, 0.04, 0.34), "wood_dark")
+	_sphere(fan_node, Vector3(0, -0.16, 0), 0.2, "lamp_glow", 0.7)
 	# KITCHEN
 	_box(world, Vector3(8.45, 0.55, -9), Vector3(1.0, 1.1, 5.6), "white", true)        # counters
 	_box(world, Vector3(8.45, 1.14, -9), Vector3(1.1, 0.08, 5.7), "marble")
@@ -572,6 +945,19 @@ func _build_furniture() -> void:
 		for dz in [-1.05, 1.05]:
 			_chair(Vector3(3.6 + dx, 0, -8.4 + dz), 0.0 if dz > 0 else PI)
 	_sphere(world, Vector3(3.6, 0.68, -8.4), 0.3, "car_red", 0.55)                     # fruit bowl
+	_sphere(world, Vector3(3.42, 0.84, -8.32), 0.13, "flower_yellow")
+	_sphere(world, Vector3(3.78, 0.84, -8.5), 0.13, "money")
+	# cabinet doors + handles, hanging pans, fridge magnets, kettle
+	for cz2 in [-11.2, -10.0, -8.8, -7.6]:
+		_box(world, Vector3(7.92, 0.55, cz2), Vector3(0.05, 0.85, 1.0), "wood_light")
+		_sphere(world, Vector3(7.86, 0.82, cz2 + 0.36), 0.05, "chrome")
+	_box(world, Vector3(8.62, 2.55, -9), Vector3(0.7, 1.1, 5.2), "white", true)         # wall cabinets
+	for cz2 in [-10.8, -9.6, -8.4, -7.2]:
+		_box(world, Vector3(8.24, 2.55, cz2), Vector3(0.05, 0.95, 1.05), "wood_light")
+	_cyl(world, Vector3(8.45, 1.42, -10.6), 0.3, 0.28, "chrome")                        # pot
+	_cyl(world, Vector3(4.5, 1.36, -11.45), 0.2, 0.36, "metal")                         # kettle
+	_box(world, Vector3(7.7, 1.75, -7.25), Vector3(0.05, 0.16, 0.16), "flower_red")
+	_box(world, Vector3(7.7, 1.45, -6.6), Vector3(0.05, 0.16, 0.16), "gem")
 	# BEDROOM
 	_bed(Vector3(-7.2, 0, -18.2))
 	_box(world, Vector3(-5.2, 0.35, -19.3), Vector3(0.8, 0.7, 0.8), "wood_dark", true) # nightstand
@@ -579,11 +965,17 @@ func _build_furniture() -> void:
 	_wardrobe(Vector3(-3.0, 0, -19.35), 0.0)
 	_box(world, Vector3(-5.5, 0.04, -16.2), Vector3(3.4, 0.05, 2.4), "carpet")
 	_desk(Vector3(-8.3, 0, -15.2), PI / 2)
+	_box(world, Vector3(-5.5, 0.04, -16.2), Vector3(3.7, 0.06, 2.6), "rug")
+	_box(world, Vector3(-8.8, 1.9, -17.5), Vector3(0.08, 1.7, 0.5), "curtain")
+	_box(world, Vector3(-8.8, 1.9, -15.9), Vector3(0.08, 1.7, 0.5), "curtain")
 	# BATH
 	_box(world, Vector3(0.25, 0.35, -19.1), Vector3(3.4, 0.7, 1.5), "white", true)      # tub
 	_box(world, Vector3(0.25, 0.62, -19.1), Vector3(3.1, 0.14, 1.2), "gem")
 	_cyl(world, Vector3(1.9, 0.45, -15.2), 0.42, 0.9, "white", true)                    # sink pedestal
 	_box(world, Vector3(2.28, 1.7, -15.2), Vector3(0.08, 1.2, 0.95), "chrome")          # mirror
+	_box(world, Vector3(1.35, 1.15, -18.2), Vector3(0.06, 2.3, 1.9), "glass")           # shower glass
+	_box(world, Vector3(2.3, 1.55, -16.6), Vector3(0.07, 1.05, 0.62), "sofa")           # towel
+	_box(world, Vector3(2.3, 1.55, -17.45), Vector3(0.07, 1.05, 0.62), "curtain")
 	_cyl(world, Vector3(-1.35, 0.35, -15.0), 0.36, 0.7, "white", true)                 # toilet
 	_box(world, Vector3(-1.35, 0.85, -14.55), Vector3(0.75, 0.75, 0.28), "white", true)
 	# STUDY
@@ -594,10 +986,22 @@ func _build_furniture() -> void:
 	_box(world, Vector3(8.35, 0.65, -15.2), Vector3(1.0, 1.3, 1.0), "metal", true)      # safe
 	_cyl(world, Vector3(7.82, 0.75, -15.2), 0.2, 0.1, "gold", false, Vector3(0, 0, PI / 2))
 	_plant(Vector3(3.2, 0, -19.3))
+	_sphere(world, Vector3(4.6, 1.05, -19.2), 0.42, "painting1")                        # globe
+	_cyl(world, Vector3(4.6, 0.45, -19.2), 0.09, 0.85, "wood_dark", true)
+	_box(world, Vector3(6.8, 1.35, -19.82), Vector3(1.5, 1.0, 0.07), "black")           # study board
+	_box(world, Vector3(6.8, 1.35, -19.77), Vector3(1.34, 0.86, 0.04), "painting1")
 	# HALL
 	_box(world, Vector3(-8.4, 0.5, -13), Vector3(1.0, 1.0, 1.6), "wood_dark", true)     # hall cabinet
 	_plant(Vector3(8.3, 0, -13))
-	_box(world, Vector3(0, 0.04, -13), Vector3(10, 0.05, 1.4), "carpet")
+	_box(world, Vector3(0, 0.04, -13), Vector3(11, 0.05, 1.5), "rug")
+
+func _painting(pos: Vector3, rot_y: float, mat_name: String) -> void:
+	var n := Node3D.new()
+	n.position = pos
+	n.rotation.y = rot_y
+	world.add_child(n)
+	_box(n, Vector3.ZERO, Vector3(1.7, 1.15, 0.09), "gold")
+	_box(n, Vector3(0, 0, 0.06), Vector3(1.5, 0.97, 0.05), mat_name)
 
 func _sofa(pos: Vector3, rot_y: float, mat_name: String) -> void:
 	var n := Node3D.new()
@@ -706,6 +1110,7 @@ func _build_character(suit: String, accent: String, skin: String, masked: bool) 
 		root.add_child(hip)
 		_box(hip, Vector3(0, -0.34, 0), Vector3(0.19, 0.68, 0.22), suit)
 		_box(hip, Vector3(0, -0.72, 0.07), Vector3(0.2, 0.13, 0.34), "black") # shoe
+		_box(hip, Vector3(0, -0.8, 0.07), Vector3(0.21, 0.05, 0.36), "white")  # sole
 		parts["leg_l" if side < 0 else "leg_r"] = hip
 	# torso jacket + belt + zipper
 	_box(root, Vector3(0, 1.28, 0), Vector3(0.56, 0.78, 0.34), suit)
@@ -718,15 +1123,19 @@ func _build_character(suit: String, accent: String, skin: String, masked: bool) 
 		sh.position = Vector3(0.36 * side, 1.58, 0)
 		root.add_child(sh)
 		_box(sh, Vector3(0, -0.3, 0), Vector3(0.16, 0.62, 0.18), suit)
-		_sphere(sh, Vector3(0, -0.66, 0), 0.09, skin)
+		_sphere(sh, Vector3(0, -0.66, 0), 0.09, "black" if masked else skin) # glove/hand
 		parts["arm_l" if side < 0 else "arm_r"] = sh
 	# head, hair/cap, eyes
 	_sphere(root, Vector3(0, 1.92, 0), 0.24, skin, 1.12)
 	if masked:
 		_box(root, Vector3(0, 1.94, 0.17), Vector3(0.4, 0.16, 0.14), "black") # mask band
+		_sphere(root, Vector3(0, 1.98, -0.1), 0.27, suit, 1.05)               # hood
+		_box(root, Vector3(0.2, 1.05, 0.2), Vector3(0.2, 0.24, 0.08), "black") # pouch
 		_cyl(root, Vector3(0, 2.14, 0), 0.25, 0.14, suit)
 		_box(root, Vector3(0, 2.1, 0.3), Vector3(0.34, 0.05, 0.24), suit)      # cap brim
 	else:
+		_box(root, Vector3(-0.17, 1.45, 0.19), Vector3(0.14, 0.17, 0.04), "gold") # badge
+		_box(root, Vector3(0.34, 1.52, 0.1), Vector3(0.1, 0.24, 0.14), "black")   # radio
 		_cyl(root, Vector3(0, 2.13, 0), 0.26, 0.16, accent)                  # guard cap
 		_box(root, Vector3(0, 2.08, 0.3), Vector3(0.36, 0.05, 0.26), accent)
 	_sphere(root, Vector3(-0.09, 1.95, 0.21), 0.035, "black")
@@ -783,9 +1192,9 @@ func _setup_level(lv: int) -> void:
 	hide_cooldown = 0.0
 	searching = -1
 	stars = 0
-	player_pos = Vector3(-16, 0, 4)
-	player_yaw = -PI / 2
-	cam_yaw = 0.9
+	player_pos = Vector3(-6.5, 0, 3.8)
+	player_yaw = PI # facing the target house (-Z)
+	cam_yaw = 0.25 # camera behind/south of player, house ahead on screen
 	loot_target = 600 + level * 150
 	_clear_dynamic()
 	_spawn_loot()
@@ -793,7 +1202,7 @@ func _setup_level(lv: int) -> void:
 	_spawn_cameras()
 	_sync_player_node()
 	state = "playing"
-	_toast(_tr("ادخل البيت واجمع غنيمة بقيمة $%d" % loot_target, "Enter the house, steal $%d" % loot_target), 3.0)
+	_toast(_tr("اتبع العلامة الذهبية إلى باب البيت المضيء واجمع $%d" % loot_target, "Follow the golden marker to the lit house door, steal $%d" % loot_target), 3.5)
 
 func _clear_dynamic() -> void:
 	for g in guards:
@@ -905,7 +1314,7 @@ func _spawn_cameras() -> void:
 		cameras.append({"node": node, "cone": cone, "pos": spots[i], "base_yaw": PI, "t": randf() * 6.0})
 
 # ------------------------------------------------------------ collision
-func _collides(p: Vector3, radius := 0.42) -> bool:
+func _collides(p: Vector3, radius := 0.36) -> bool:
 	var body := Rect2(p.x - radius, p.z - radius, radius * 2, radius * 2)
 	for r in colliders:
 		if body.intersects(r):
@@ -913,12 +1322,18 @@ func _collides(p: Vector3, radius := 0.42) -> bool:
 	return p.x < -44 or p.x > 44 or p.z < -26 or p.z > 18
 
 func _move_actor(pos: Vector3, delta_vec: Vector3) -> Vector3:
-	var next := pos + Vector3(delta_vec.x, 0, 0)
-	if not _collides(next):
-		pos.x = next.x
-	next = pos + Vector3(0, 0, delta_vec.z)
-	if not _collides(next):
-		pos.z = next.z
+	# Substepped axis-separated sliding: never tunnels, slides along walls
+	# and through doorways instead of snagging on corners.
+	var dist := Vector2(delta_vec.x, delta_vec.z).length()
+	var steps := maxi(1, int(ceil(dist / 0.1)))
+	var step := delta_vec / float(steps)
+	for i in range(steps):
+		var next := pos + Vector3(step.x, 0, 0)
+		if not _collides(next):
+			pos.x = next.x
+		next = pos + Vector3(0, 0, step.z)
+		if not _collides(next):
+			pos.z = next.z
 	return pos
 
 func _los_clear(a: Vector3, b: Vector3) -> bool:
@@ -964,6 +1379,20 @@ func _process(delta: float) -> void:
 		_update_search(delta)
 		_check_escape()
 	_update_doors(delta)
+	if fan_node:
+		fan_node.rotation.y += delta * 7.0
+	if fireplace_light:
+		fireplace_light.light_energy = 0.85 + sin(Time.get_ticks_msec() / 90.0) * 0.18 + randf() * 0.12
+	if objective_marker:
+		objective_marker.visible = not _inside_house(player_pos) or loot >= loot_target
+		var goal := objective_pos()
+		var marker_at := Vector3(goal.x, 0, goal.z + (1.6 if loot < loot_target else 2.6))
+		objective_marker.position = objective_marker.position.lerp(marker_at, minf(1.0, delta * 3.0))
+		var pulse := 1.0 + sin(Time.get_ticks_msec() / 280.0) * 0.13
+		objective_marker.scale = Vector3(pulse, 1.0, pulse)
+		if objective_arrow:
+			objective_arrow.position.y = 3.6 + sin(Time.get_ticks_msec() / 320.0) * 0.35
+			objective_arrow.rotation.y += delta * 2.2
 	# roof hides while inside
 	var inside := _inside_house(player_pos)
 	for r in roof_nodes:
@@ -995,10 +1424,7 @@ func _update_player(delta: float) -> void:
 	moving = input_vec.length() > 0.1
 	if moving:
 		input_vec = input_vec.normalized()
-		# camera-relative movement
-		var forward := Vector3(sin(cam_yaw), 0, cos(cam_yaw))
-		var right := Vector3(forward.z, 0, -forward.x)
-		var dir := (right * input_vec.x - forward * input_vec.y)
+		var dir := input_direction(input_vec)
 		if dir.length() > 0.01:
 			dir = dir.normalized()
 			var speed := SNEAK_SPEED if hide_timer > 0 else PLAYER_SPEED
@@ -1011,6 +1437,17 @@ func _update_player(delta: float) -> void:
 	_sync_player_node()
 	_animate_character(player_parts, walk_phase, 1.0 if moving else 0.0)
 	player_node.visible = hide_timer <= 0 or int(Time.get_ticks_msec() / 160) % 2 == 0
+
+func input_direction(input_vec: Vector2) -> Vector3:
+	# Screen-space movement. The camera sits at player + (sin(cam_yaw),
+	# cos(cam_yaw)) * dist and looks back at the player, so the direction
+	# AWAY from the camera (stick up) is -(sin(cam_yaw), cos(cam_yaw)).
+	# v3.0.0 used +(sin, cos) as "forward", which sent stick-up toward the
+	# camera (backwards on screen) — that was the reversed-controls bug.
+	var look := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw)) # away from camera
+	var right := Vector3(-look.z, 0, look.x)             # screen right
+	var dir := right * input_vec.x - look * input_vec.y
+	return dir.normalized() if dir.length() > 0.01 else Vector3.ZERO
 
 func _update_guards(delta: float) -> void:
 	for g in guards:
@@ -1115,13 +1552,13 @@ func _check_escape() -> void:
 
 func _update_doors(delta: float) -> void:
 	for d in doors:
-		var near := player_pos.distance_to(d["pos"]) < 2.0
+		var near := player_pos.distance_to(d["pos"]) < 3.4
 		for g in guards:
-			if g["pos"].distance_to(d["pos"]) < 2.0:
+			if g["pos"].distance_to(d["pos"]) < 3.4:
 				near = true
 		var target := 1.0 if near else 0.0
-		d["open"] = move_toward(d["open"], target, delta * 2.6)
-		d["node"].rotation.y = d["base"] + d["open"] * 1.85
+		d["open"] = move_toward(d["open"], target, delta * 3.4)
+		d["node"].rotation.y = d["base"] + d["open"] * 1.95 * float(d.get("flip", 1.0))
 
 func _update_camera(delta: float) -> void:
 	var dist := 7.2 if _inside_house(player_pos) else 10.5
