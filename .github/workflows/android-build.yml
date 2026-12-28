@@ -80,8 +80,7 @@ jobs:
           if grep -q useLegacyPackaging android/build/build.gradle; then
             sed -i 's/useLegacyPackaging[[:space:]]*=[[:space:]]*false/useLegacyPackaging = true/' android/build/build.gradle
           else
-            sed -i '0,/^android {/s//android {
-    packagingOptions { jniLibs { useLegacyPackaging = true } }/' android/build/build.gradle
+            sed -i '0,/^android {/s//android { packagingOptions { jniLibs { useLegacyPackaging = true } }/' android/build/build.gradle
           fi
           grep -q 'useLegacyPackaging = true' android/build/build.gradle
           find android/build -name AndroidManifest.xml -exec sed -i 's/android:extractNativeLibs="false"/android:extractNativeLibs="true"/g' {} +
