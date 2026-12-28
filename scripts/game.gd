@@ -27,6 +27,10 @@ var sound_on := true
 var toast := ""
 var toast_time := 0.0
 var pulse := 0.0
+var facing := Vector2.DOWN
+var walk_phase := 0.0
+var walking := false
+var obstacles: Array[Rect2] = []
 
 func _ready() -> void:
     _load_progress()
@@ -54,6 +58,7 @@ func _setup_level() -> void:
     elapsed = 0.0
     hide_timer = 0.0
     total_coins = 4 + mini(int((level - 1) / 4), 3)
+    obstacles = [Rect2(95, 610, 82, 39), Rect2(543, 610, 82, 39), Rect2(314, 1000, 92, 40), Rect2(278, 606, 42, 42), Rect2(400, 606, 42, 42)]
     buildings = [
         Rect2(92, 260, 190, 154),
         Rect2(438, 248, 190, 172),
@@ -104,8 +109,11 @@ func _process(delta: float) -> void:
 
 func _move_player(delta: float) -> void:
     var offset := target - player
-    if offset.length() <= 5.0:
+    walking = offset.length() > 5.0
+    if not walking:
         return
+    facing = offset.normalized()
+    walk_phase += delta * 11.0
     var step := offset.normalized() * PLAYER_SPEED * delta
     if step.length() > offset.length():
         step = offset
@@ -120,6 +128,9 @@ func _blocked(point: Vector2) -> bool:
     var body := Rect2(point - Vector2(17, 17), Vector2(34, 34))
     for b in buildings:
         if body.intersects(b.grow(-5)):
+            return true
+    for obstacle in obstacles:
+        if body.intersects(obstacle.grow(-3)):
             return true
     return point.x < 62 or point.x > 658 or point.y < 150 or point.y > 1138
 
@@ -303,14 +314,30 @@ func _draw_game_objects() -> void:
         draw_circle(g + Vector2(-6, -8), 3, Color.WHITE)
         draw_circle(g + Vector2(6, -8), 3, Color.WHITE)
         draw_arc(g, 23, 0.0, TAU, 24, Color("#f0a08b"), 2.0)
-    # Player with a clear silhouette and ground shadow.
-    draw_circle(player + Vector2(2, 8), 23, Color(0, 0, 0, 0.28))
-    draw_circle(player, 21, Color("#17677b") if hide_timer > 0.0 else Color("#28a5bd"))
-    draw_circle(player + Vector2(-6, -5), 4, Color.WHITE)
-    draw_circle(player + Vector2(6, -5), 4, Color.WHITE)
-    draw_arc(player, 24, 0.0, TAU, 28, Color("#a5f1ef"), 2.0)
+    # Detailed animated player with articulated limbs.
+    _draw_person(player, facing, Color("#238ca4") if hide_timer <= 0.0 else Color("#17677b"))
     if hide_timer > 0.0:
         draw_circle(player, 34, Color(0.25, 0.9, 0.65, 0.10))
+
+
+func _draw_person(p: Vector2, direction: Vector2, shirt: Color) -> void:
+    var angle := direction.angle()
+    var side := Vector2(-sin(angle), cos(angle))
+    var forward := direction.normalized()
+    var swing := sin(walk_phase) * 7.0 if walking else 0.0
+    draw_circle(p + Vector2(2, 12), 17.0, Color(0, 0, 0, 0.30))
+    var leg_a := p + side * 5.0 - forward * swing * 0.55
+    var leg_b := p - side * 5.0 + forward * swing * 0.55
+    draw_line(leg_a + Vector2(0, 5), leg_a + forward * 12.0 + Vector2(0, 5), Color("#202b32"), 6.0)
+    draw_line(leg_b + Vector2(0, 5), leg_b - forward * 8.0 + Vector2(0, 5), Color("#303a40"), 6.0)
+    draw_colored_polygon(PackedVector2Array([p + Vector2(-10,-7), p + Vector2(10,-7), p + Vector2(12,10), p + Vector2(-12,10)]), shirt)
+    draw_line(p - side * 9.0, p - side * 13.0 + forward * swing * 0.45, Color("#d7a77e"), 5.0)
+    draw_line(p + side * 9.0, p + side * 13.0 - forward * swing * 0.45, Color("#d7a77e"), 5.0)
+    draw_circle(p - forward * 10.0, 10.0, Color("#c58e68"))
+    draw_arc(p - forward * 10.0, 10.0, PI, TAU, 18, Color("#25272a"), 5.0)
+    draw_circle(p - forward * 11.0 - side * 3.0, 1.5, Color("#242a2c"))
+    draw_circle(p - forward * 11.0 + side * 3.0, 1.5, Color("#242a2c"))
+    draw_arc(p, 18.0, 0.0, TAU, 24, Color("#b9e8e3"), 1.5)
 
 func _draw_hud() -> void:
     draw_rect(Rect2(0, 0, W, 132), Color("#101820"))
