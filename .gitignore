@@ -1,1 +1,5 @@
-.godot/\n.export/\nbuild/\n*.apk\n*.aab\n
+.godot/
+.export/
+build/
+*.apk
+*.aab
